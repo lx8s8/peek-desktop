@@ -79,6 +79,10 @@ import {
   type RequestCopyKind,
   type RequestTableMeta,
 } from "./features/console/RequestTable";
+import {
+  buildHostDisplayMap,
+  resolveHostDisplay,
+} from "./features/console/urlDisplay";
 import { DetailPane } from "./features/detail/DetailPane";
 import { buildRequestBugReport } from "./features/detail/bugReport";
 import {
@@ -2049,22 +2053,40 @@ export default function App() {
                               >
                                 {t("clearHostFilter")}
                               </button>
-                              {view.hosts.slice(0, 6).map((host) => (
-                                <button
-                                  key={host}
-                                  type="button"
-                                  className={`host-chip ${view.hostFilter === host ? "active" : ""}`}
-                                  onClick={() =>
-                                    updateView({
-                                      hostFilter:
-                                        view.hostFilter === host ? null : host,
-                                      selected: null,
-                                    })
-                                  }
-                                >
-                                  {host}
-                                </button>
-                              ))}
+                              {(() => {
+                                const hostMap = buildHostDisplayMap(view.hosts);
+                                return view.hosts.slice(0, 6).map((host) => {
+                                  const info = resolveHostDisplay(
+                                    host,
+                                    hostMap,
+                                  );
+                                  return (
+                                    <button
+                                      key={host}
+                                      type="button"
+                                      className={`host-chip ${view.hostFilter === host ? "active" : ""}`}
+                                      title={host}
+                                      onClick={() =>
+                                        updateView({
+                                          hostFilter:
+                                            view.hostFilter === host
+                                              ? null
+                                              : host,
+                                          selected: null,
+                                        })
+                                      }
+                                    >
+                                      <span
+                                        className={`host-dot host-tone-${info.toneIndex}`}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="host-chip-label">
+                                        {host}
+                                      </span>
+                                    </button>
+                                  );
+                                });
+                              })()}
                             </>
                           )}
                           {view.hostFilter &&
@@ -2193,6 +2215,7 @@ export default function App() {
                           : view.search
                       }
                       filter={view.filter}
+                      hosts={view.hosts}
                       hostFilter={view.hostFilter}
                       excludePatterns={effectiveExcludes}
                       methodFilter={view.methodFilter}

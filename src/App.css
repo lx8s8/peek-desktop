@@ -1939,24 +1939,165 @@ button.timeline-grid.selected {
 }
 .url-cell {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   overflow: hidden;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .url-path {
-  color: var(--text);
-  font-weight: 500;
+  display: flex;
+  align-items: baseline;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.url-pathname {
+  display: inline-flex;
+  align-items: baseline;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.url-dir {
+  color: var(--muted);
+  font-weight: 450;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 1;
 }
-.url-host {
+.url-endpoint {
+  color: var(--text);
+  font-weight: 600;
+  flex: 0 0 auto;
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.url-query {
   color: var(--muted);
-  font-size: 10px;
+  font-weight: 400;
+  opacity: 0.78;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 多域名色标调色板（浅色/深色主题统一映射到顶部筛选芯片、行首短胶囊与独立域名列） */
+.host-tone-0 {
+  --host-tone: #2563eb;
+  --host-tone-soft: #e8f0fe;
+}
+.host-tone-1 {
+  --host-tone: #7c3aed;
+  --host-tone-soft: #f2edfd;
+}
+.host-tone-2 {
+  --host-tone: #0d9488;
+  --host-tone-soft: #e6f7f5;
+}
+.host-tone-3 {
+  --host-tone: #d97706;
+  --host-tone-soft: #fef3c7;
+}
+.host-tone-4 {
+  --host-tone: #db2777;
+  --host-tone-soft: #fce7f3;
+}
+.host-tone-5 {
+  --host-tone: #0284c7;
+  --host-tone-soft: #e0f2fe;
+}
+[data-theme="dark"] .host-tone-0 {
+  --host-tone: #7ab0ff;
+  --host-tone-soft: #1d2c44;
+}
+[data-theme="dark"] .host-tone-1 {
+  --host-tone: #b59cf7;
+  --host-tone-soft: #2c2440;
+}
+[data-theme="dark"] .host-tone-2 {
+  --host-tone: #5eead4;
+  --host-tone-soft: #163331;
+}
+[data-theme="dark"] .host-tone-3 {
+  --host-tone: #fbbf24;
+  --host-tone-soft: #382c1d;
+}
+[data-theme="dark"] .host-tone-4 {
+  --host-tone: #f472b6;
+  --host-tone-soft: #3b1f31;
+}
+[data-theme="dark"] .host-tone-5 {
+  --host-tone: #38bdf8;
+  --host-tone-soft: #183042;
+}
+.host-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--host-tone, var(--muted));
   flex-shrink: 0;
-  opacity: 0.8;
+  display: inline-block;
+}
+.url-host-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  max-width: 92px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--host-tone-soft, var(--subtle));
+  color: var(--host-tone, var(--muted));
+  border: 1px solid
+    color-mix(in srgb, var(--host-tone, var(--border)) 24%, transparent);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+.url-host-badge-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 窄列表（如小窗口或展开右侧详情栏）下将行首短域名胶囊收拢为极简色点，释放全部横向宽度给路径 */
+.request-table.is-narrow .url-host-badge {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: auto;
+  max-width: none;
+  gap: 0;
+}
+.request-table.is-narrow .url-host-badge-text {
+  display: none;
+}
+.request-table.is-narrow .url-host-badge .host-dot {
+  width: 7px;
+  height: 7px;
+}
+.host-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.host-cell-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .num-cell {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -2751,13 +2892,21 @@ button.timeline-grid.selected {
   margin-top: 7px;
 }
 .host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--muted);
   border-radius: 99px;
   padding: 2px 8px;
   font-size: 10px;
-  max-width: 200px;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.host-chip-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4179,10 +4328,14 @@ button.timeline-grid.selected {
   background: var(--hover);
   color: var(--text);
 }
+.col-config-btn.has-auto-hidden {
+  color: var(--accent);
+}
 .col-config-menu {
   position: fixed;
   z-index: 65;
-  min-width: 176px;
+  min-width: 196px;
+  max-width: 236px;
   padding: 6px;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -4211,6 +4364,22 @@ button.timeline-grid.selected {
 }
 .col-config-item:hover {
   background: var(--hover);
+}
+.col-config-auto-tag {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.col-config-note {
+  padding: 4px 7px 2px;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--muted);
 }
 .col-config-reset {
   display: flex;

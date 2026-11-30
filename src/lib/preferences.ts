@@ -79,7 +79,12 @@ export function resolveDeviceDisplay(
 }
 
 export type OptionalRequestColumn =
-  "durationMs" | "waterfall" | "responseBytes" | "startedAt" | "source";
+  | "host"
+  | "durationMs"
+  | "waterfall"
+  | "responseBytes"
+  | "startedAt"
+  | "source";
 
 export interface RequestTableLayoutPrefs {
   widths: Record<string, number>;
@@ -89,6 +94,7 @@ export interface RequestTableLayoutPrefs {
 export const DEFAULT_REQUEST_COLUMN_WIDTHS: Record<string, number> = {
   method: 72,
   status: 52,
+  host: 132,
   durationMs: 68,
   waterfall: 76,
   responseBytes: 68,
@@ -98,6 +104,7 @@ export const DEFAULT_REQUEST_COLUMN_WIDTHS: Record<string, number> = {
 
 export const DEFAULT_OPTIONAL_COLUMNS: Record<OptionalRequestColumn, boolean> =
   {
+    host: false,
     durationMs: true,
     waterfall: true,
     responseBytes: true,
@@ -125,7 +132,7 @@ export function readRequestTableLayout(): RequestTableLayoutPrefs {
           typeof v === "number" &&
           Number.isFinite(v) &&
           v >= 40 &&
-          v <= 260
+          v <= 320
         ) {
           widths[k] = Math.round(v);
         }

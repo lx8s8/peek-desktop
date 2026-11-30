@@ -382,7 +382,7 @@ it("exposes quick repeat and batch repeat actions in row context menu", async ()
     />,
   );
 
-  const row = await screen.findByText("/v1/submit");
+  const row = await screen.findByTitle("https://api.example.test/v1/submit");
   fireEvent.contextMenu(row);
   fireEvent.click(screen.getByRole("button", { name: "原样重发一次" }));
   expect(onQuickRepeat).toHaveBeenCalledWith(entry);
@@ -437,4 +437,92 @@ it("does not loop or flicker loading when parent passes inline onMeta/onHosts ca
   });
   expect(api.query).toHaveBeenCalledTimes(1);
   expect(screen.getByText("已清屏，等待新请求")).toBeTruthy();
+});
+
+it("renders compact short host badges only for multi-host unfiltered views and toggles dedicated host column", async () => {
+  localStorage.clear();
+  const entries: EntryRow[] = [
+    {
+      id: "r1",
+      seq: 1,
+      source: "dio",
+      method: "GET",
+      url: "https://api.epaydev.xyz/capi/transfer/withdraw/getSupportChannel?currency=USD",
+      startedAt: "2026-11-30T09:56:08.000Z",
+      durationMs: 120,
+      status: 200,
+      state: "completed",
+      pinned: false,
+      responseBytes: 512,
+    },
+    {
+      id: "r2",
+      seq: 2,
+      source: "dio",
+      method: "GET",
+      url: "https://web.epaydev.xyz/static/config.json",
+      startedAt: "2026-11-30T09:56:09.000Z",
+      durationMs: 80,
+      status: 200,
+      state: "completed",
+      pinned: false,
+      responseBytes: 256,
+    },
+  ];
+  vi.mocked(api.query)
+    .mockReset()
+    .mockImplementation(async (_id, _search, _filter, offset, revision) => ({
+      total: entries.length,
+      offset,
+      revision,
+      rows: entries,
+      hosts: ["api.epaydev.xyz", "web.epaydev.xyz"],
+    }));
+
+  const { rerender } = render(
+    <RequestTable
+      sessionId="multi-host"
+      search=""
+      filter="all"
+      hosts={["api.epaydev.xyz", "web.epaydev.xyz"]}
+      hostFilter={null}
+      onCount={vi.fn()}
+      onError={vi.fn()}
+      onSelect={vi.fn()}
+    />,
+  );
+
+  // 多域名且未筛选单域名时，行首展示公共后缀裁剪后的短标签，不重复堆叠完整域名
+  expect(await screen.findByText("api")).toBeTruthy();
+  expect(screen.getByText("web")).toBeTruthy();
+  expect(screen.queryByText("api.epaydev.xyz")).toBeNull();
+  expect(screen.getByText("getSupportChannel")).toBeTruthy();
+  expect(screen.getByText("?currency=USD")).toBeTruthy();
+
+  // 开启独立「域名」列后，独立列展示完整域名，行内短标签自动隐藏避免重复
+  expect(screen.queryByRole("columnheader", { name: "域名" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "显示列配置" }));
+  fireEvent.click(screen.getByLabelText("域名"));
+  expect(screen.getByRole("columnheader", { name: "域名" })).toBeTruthy();
+  expect(screen.getByText("api.epaydev.xyz")).toBeTruthy();
+  expect(screen.getByText("web.epaydev.xyz")).toBeTruthy();
+  expect(screen.queryByText("api")).toBeNull();
+
+  // 关闭独立「域名」列并选中单一 hostFilter 时，行内短标签保持隐藏
+  fireEvent.click(screen.getByLabelText("域名"));
+  rerender(
+    <RequestTable
+      sessionId="multi-host"
+      search=""
+      filter="all"
+      hosts={["api.epaydev.xyz", "web.epaydev.xyz"]}
+      hostFilter="api.epaydev.xyz"
+      onCount={vi.fn()}
+      onError={vi.fn()}
+      onSelect={vi.fn()}
+    />,
+  );
+  await waitFor(() => expect(screen.queryByText("api")).toBeNull());
+  expect(screen.queryByText("web")).toBeNull();
+  localStorage.clear();
 });

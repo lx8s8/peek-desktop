@@ -50,6 +50,12 @@ import {
   type OptionalRequestColumn,
   type RequestTableLayoutPrefs,
 } from "../../lib/preferences";
+import {
+  buildHostDisplayMap,
+  computeResponsiveColumns,
+  resolveHostDisplay,
+  splitUrlDisplay,
+} from "./urlDisplay";
 
 const SORTABLE_COLUMN_MAP: Partial<Record<string, RequestSortField>> = {
   durationMs: "duration",
@@ -61,6 +67,7 @@ const OPTIONAL_COLUMN_LABELS: {
   id: OptionalRequestColumn;
   labelKey: string;
 }[] = [
+  { id: "host", labelKey: "hostColumn" },
   { id: "durationMs", labelKey: "duration" },
   { id: "waterfall", labelKey: "waterfall" },
   { id: "responseBytes", labelKey: "size" },
@@ -75,21 +82,6 @@ export interface RequestTableMeta {
   maxBytes: number | null;
   spilledCount: number;
   spilledBytes: number;
-}
-
-/** 将完整 URL 拆分为高亮 Path+Query 与弱化 Host，方便抓包时快速扫读接口名。 */
-function splitUrl(raw: string): {
-  host: string;
-  path: string;
-  pathname: string;
-} {
-  try {
-    const parsed = new URL(raw);
-    const path = `${parsed.pathname}${parsed.search}${parsed.hash}` || "/";
-    return { host: parsed.host, path, pathname: parsed.pathname || "/" };
-  } catch {
-    return { host: "", path: raw, pathname: raw };
-  }
 }
 
 /** 计算状态码语义样式类。 */
@@ -115,6 +107,7 @@ export function RequestTable({
   search,
   filter,
   range,
+  hosts,
   hostFilter,
   excludePatterns,
   methodFilter,
@@ -154,6 +147,7 @@ export function RequestTable({
   search: string;
   filter: Filter;
   range?: TimeRange;
+  hosts?: string[];
   hostFilter?: string | null;
   excludePatterns?: string[];
   methodFilter?: string | null;
@@ -203,7 +197,9 @@ export function RequestTable({
       ? compareAnchor.entry.id
       : compareAnchor.id
     : null;
+  const tableRootRef = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [page, setPage] = useState<QueryPage>({
     total: 0,
     offset: 0,
@@ -252,11 +248,13 @@ export function RequestTable({
     const startX = event.clientX;
     const startWidth =
       tableLayout.widths[colId] ?? DEFAULT_REQUEST_COLUMN_WIDTHS[colId] ?? 72;
+    const minWidth = colId === "host" ? 72 : 44;
+    const maxWidth = colId === "host" ? 320 : 240;
     const onMove = (moveEvent: PointerEvent) => {
       const delta = moveEvent.clientX - startX;
       const nextWidth = Math.max(
-        44,
-        Math.min(240, Math.round(startWidth + delta)),
+        minWidth,
+        Math.min(maxWidth, Math.round(startWidth + delta)),
       );
       updateLayout((prev) => ({
         ...prev,
@@ -270,6 +268,23 @@ export function RequestTable({
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
+
+  useEffect(() => {
+    const el = tableRootRef.current;
+    if (!el) return;
+    const syncWidth = (width: number) => {
+      const rounded = Math.round(width);
+      setContainerWidth((prev) => (prev === rounded ? prev : rounded));
+    };
+    syncWidth(el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth;
+      syncWidth(width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!colMenuPos) return;
@@ -447,6 +462,48 @@ export function RequestTable({
     return max;
   }, [page.rows]);
 
+  const activeHosts = useMemo(() => {
+    if (hosts && hosts.length > 0) return hosts;
+    if (page.hosts && page.hosts.length > 0) return page.hosts;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const row of page.rows) {
+      const { host } = splitUrlDisplay(row.url);
+      if (!host) continue;
+      const key = host.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(host);
+      }
+    }
+    return out;
+  }, [hosts, page.hosts, page.rows]);
+
+  const hostDisplayMap = useMemo(
+    () => buildHostDisplayMap(activeHosts),
+    [activeHosts],
+  );
+  const hasMultiHosts = hostDisplayMap.size > 1;
+
+  const responsive = useMemo(
+    () =>
+      computeResponsiveColumns(
+        tableLayout.visible,
+        tableLayout.widths,
+        DEFAULT_REQUEST_COLUMN_WIDTHS,
+        containerWidth,
+      ),
+    [tableLayout.visible, tableLayout.widths, containerWidth],
+  );
+  const effectiveVisible = responsive.visible;
+  const autoHiddenSet = useMemo(
+    () => new Set(responsive.autoHidden),
+    [responsive.autoHidden],
+  );
+  // 仅在多域名、未锁定单一域名筛选且未展开独立「域名」列时，于地址行首展示紧凑色标短标签
+  const showInlineHostBadge =
+    hasMultiHosts && !hostFilter && !effectiveVisible.host;
+
   const columns = useMemo<ColumnDef<EntryRow>[]>(() => {
     const all: ColumnDef<EntryRow>[] = [
       {
@@ -511,12 +568,26 @@ export function RequestTable({
         cell: (info) => {
           const row = info.row.original;
           const raw = row.url;
-          const { host, path } = splitUrl(raw);
+          const parts = splitUrlDisplay(raw);
+          const hostInfo = parts.host
+            ? resolveHostDisplay(parts.host, hostDisplayMap)
+            : null;
           const isAnchor =
             anchorSessionId === sessionId && anchorEntryId === row.id;
           return (
             <span className="url-cell" title={raw}>
               {isAnchor && <span className="diff-anchor-pill">A</span>}
+              {showInlineHostBadge && hostInfo && (
+                <span
+                  className={`url-host-badge host-tone-${hostInfo.toneIndex}`}
+                  title={hostInfo.host}
+                >
+                  <span className="host-dot" aria-hidden="true" />
+                  <span className="url-host-badge-text">
+                    {hostInfo.shortLabel}
+                  </span>
+                </span>
+              )}
               {row.graphqlOperation && (
                 <span
                   className="gql-op-pill"
@@ -530,13 +601,46 @@ export function RequestTable({
                   {row.bizError}
                 </span>
               )}
-              <span className="url-path">{path}</span>
-              {host && <span className="url-host">{host}</span>}
+              <span className="url-path">
+                <span className="url-pathname">
+                  {parts.dirPrefix && (
+                    <span className="url-dir">{parts.dirPrefix}</span>
+                  )}
+                  <span className="url-endpoint">{parts.endpoint}</span>
+                </span>
+                {parts.query && (
+                  <span className="url-query">{parts.query}</span>
+                )}
+              </span>
             </span>
           );
         },
       },
-      ...(tableLayout.visible.durationMs
+      ...(effectiveVisible.host
+        ? ([
+            {
+              id: "host",
+              header: t("hostColumn"),
+              cell: (info) => {
+                const { host } = splitUrlDisplay(info.row.original.url);
+                if (!host) return <span className="muted">—</span>;
+                const hostInfo = resolveHostDisplay(host, hostDisplayMap);
+                return (
+                  <span className="host-cell" title={host}>
+                    {hasMultiHosts && (
+                      <span
+                        className={`host-dot host-tone-${hostInfo.toneIndex}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="host-cell-text">{host}</span>
+                  </span>
+                );
+              },
+            },
+          ] as ColumnDef<EntryRow>[])
+        : []),
+      ...(effectiveVisible.durationMs
         ? ([
             {
               id: "durationMs",
@@ -557,7 +661,7 @@ export function RequestTable({
             },
           ] as ColumnDef<EntryRow>[])
         : []),
-      ...(tableLayout.visible.waterfall
+      ...(effectiveVisible.waterfall
         ? ([
             {
               id: "waterfall",
@@ -600,7 +704,7 @@ export function RequestTable({
             },
           ] as ColumnDef<EntryRow>[])
         : []),
-      ...(tableLayout.visible.responseBytes
+      ...(effectiveVisible.responseBytes
         ? ([
             {
               id: "responseBytes",
@@ -614,7 +718,7 @@ export function RequestTable({
             },
           ] as ColumnDef<EntryRow>[])
         : []),
-      ...(tableLayout.visible.startedAt
+      ...(effectiveVisible.startedAt
         ? ([
             {
               id: "startedAt",
@@ -634,7 +738,7 @@ export function RequestTable({
             },
           ] as ColumnDef<EntryRow>[])
         : []),
-      ...(tableLayout.visible.source
+      ...(effectiveVisible.source
         ? ([
             {
               id: "source",
@@ -660,8 +764,11 @@ export function RequestTable({
     sessionId,
     anchorSessionId,
     anchorEntryId,
-    tableLayout.visible,
+    effectiveVisible,
     maxPageDuration,
+    hostDisplayMap,
+    hasMultiHosts,
+    showInlineHostBadge,
   ]);
 
   const gridTemplateColumns = useMemo(
@@ -761,11 +868,12 @@ export function RequestTable({
     [],
   );
 
-  const menuParts = menu ? splitUrl(menu.entry.url) : null;
+  const menuParts = menu ? splitUrlDisplay(menu.entry.url) : null;
 
   return (
     <div
-      className="request-table"
+      ref={tableRootRef}
+      className={`request-table${responsive.isNarrow ? " is-narrow" : ""}`}
       role="grid"
       aria-label={t("network")}
       aria-rowcount={page.total + 1}
@@ -868,8 +976,12 @@ export function RequestTable({
         </div>
         <button
           type="button"
-          className="col-config-btn"
-          title={t("tableColumns")}
+          className={`col-config-btn${responsive.autoHidden.length > 0 ? " has-auto-hidden" : ""}`}
+          title={
+            responsive.autoHidden.length > 0
+              ? `${t("tableColumns")} · ${t("narrowAutoHiddenHint")}`
+              : t("tableColumns")
+          }
           aria-label={t("tableColumns")}
           onClick={(event) => {
             event.stopPropagation();
@@ -878,8 +990,8 @@ export function RequestTable({
               prev
                 ? null
                 : {
-                    x: Math.max(8, rect.right - 180),
-                    y: Math.min(window.innerHeight - 230, rect.bottom + 4),
+                    x: Math.max(8, rect.right - 208),
+                    y: Math.min(window.innerHeight - 280, rect.bottom + 4),
                   },
             );
           }}
@@ -1243,8 +1355,16 @@ export function RequestTable({
                   }
                 />
                 <span>{t(col.labelKey)}</span>
+                {autoHiddenSet.has(col.id) && (
+                  <span className="col-config-auto-tag">
+                    {t("narrowAutoHiddenTag")}
+                  </span>
+                )}
               </label>
             ))}
+            {responsive.autoHidden.length > 0 && (
+              <div className="col-config-note">{t("narrowAutoHiddenHint")}</div>
+            )}
             <div className="req-menu-sep" />
             <button
               type="button"
