@@ -48,6 +48,7 @@ import type {
   AndroidMirrorEnvironment,
   AndroidMirrorSession,
   AndroidMirrorSetupProgress,
+  SavedScreenshotInfo,
   WirelessActionResult,
   WirelessMdnsDevice,
   WirelessQrProgress,
@@ -463,4 +464,35 @@ export const api = {
           customPort: customPort ?? null,
         })
       : Promise.resolve([]),
+  restartAndroidAdbServer: (customPort?: number | null) =>
+    invoke<AndroidMirrorEnvironment>("restart_android_adb_server", {
+      customPort: customPort ?? null,
+    }),
+  openLocalNetworkSettings: () =>
+    desktop
+      ? invoke<boolean>("open_local_network_settings")
+      : Promise.resolve(false),
+  defaultAndroidScreenshotDir: () =>
+    desktop
+      ? invoke<string>("default_android_screenshot_dir")
+      : Promise.resolve(""),
+  pickDirectory: (title?: string, defaultPath?: string) =>
+    desktop
+      ? invoke<string | null>("pick_directory", {
+          title: title ?? null,
+          defaultPath: defaultPath ?? null,
+        })
+      : Promise.resolve(null),
+  saveAndroidScreenshot: (
+    pngBase64: string,
+    deviceName?: string,
+    directory?: string | null,
+  ) =>
+    invoke<SavedScreenshotInfo>("save_android_screenshot", {
+      pngBase64,
+      deviceName: deviceName ?? null,
+      directory: directory ?? null,
+    }),
+  revealPathInFolder: (path: string) =>
+    invoke<void>("reveal_path_in_folder", { path }),
 };

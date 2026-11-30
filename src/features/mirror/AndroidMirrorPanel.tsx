@@ -15,12 +15,14 @@ import {
   Circle,
   RefreshCw,
   RotateCw,
+  Settings,
   Smartphone,
   Square,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/button";
+import { api, desktop } from "../../lib/ipc/client";
 import type { AndroidMirrorSession } from "../../lib/ipc/types";
 import {
   MAX_ANDROID_MIRROR_WIDTH,
@@ -53,12 +55,30 @@ import {
 export interface AndroidMirrorPanelProps {
   session: AndroidMirrorSession;
   width: number;
+  screenshotAutoSave?: boolean;
+  screenshotDir?: string;
   onWidthChange: (width: number) => void;
   onWidthCommit: (width: number) => void;
   onSwitchDevice: () => void;
+  onOpenSettings?: () => void;
   onReconnect?: () => Promise<void>;
   onStop: () => void;
-  onNotice: (text: string, error?: boolean) => void;
+  onNotice: (
+    text: string,
+    error?: boolean,
+    action?: { label: string; onClick: () => void },
+  ) => void;
+}
+
+/** 将二进制 Blob 转为纯 base64 字符串（分块处理，避免大截图触发参数栈溢出）。 */
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 type StreamState = "connecting" | "streaming" | "disconnected" | "unsupported";
@@ -67,9 +87,12 @@ type StreamState = "connecting" | "streaming" | "disconnected" | "unsupported";
 export function AndroidMirrorPanel({
   session,
   width,
+  screenshotAutoSave = true,
+  screenshotDir = "",
   onWidthChange,
   onWidthCommit,
   onSwitchDevice,
+  onOpenSettings,
   onReconnect,
   onStop,
   onNotice,
@@ -474,13 +497,62 @@ export function AndroidMirrorPanel({
         canvas.toBlob(resolve, "image/png"),
       );
       if (!blob) throw new Error("empty image");
-      if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
-        throw new Error("clipboard image unsupported");
+
+      // 1. 保留复制到剪贴板动作
+      let copied = false;
+      let copyError: unknown = null;
+      try {
+        if (
+          typeof ClipboardItem === "undefined" ||
+          !navigator.clipboard?.write
+        ) {
+          throw new Error("clipboard image unsupported");
+        }
+        await navigator.clipboard.write([
+          new ClipboardItem({ "image/png": blob }),
+        ]);
+        copied = true;
+      } catch (err) {
+        copyError = err;
       }
-      await navigator.clipboard.write([
-        new ClipboardItem({ "image/png": blob }),
-      ]);
-      onNotice(t("androidMirrorScreenshotCopied"), false);
+
+      // 2. 开启自动保存时，将同一份 PNG 保存到设定目录（默认系统下载目录）
+      if (screenshotAutoSave && desktop) {
+        const base64 = await blobToBase64(blob);
+        const saved = await api.saveAndroidScreenshot(
+          base64,
+          session.deviceName || session.serial,
+          screenshotDir || null,
+        );
+        const revealAction = {
+          label: t("androidMirrorScreenshotOpenLocation"),
+          onClick: () => {
+            void api.revealPathInFolder(saved.path).catch(() => {});
+          },
+        };
+        if (copied) {
+          onNotice(
+            t("androidMirrorScreenshotSavedAndCopied", {
+              file: saved.fileName,
+            }),
+            false,
+            revealAction,
+          );
+        } else {
+          onNotice(
+            t("androidMirrorScreenshotSavedOnly", { file: saved.fileName }),
+            false,
+            revealAction,
+          );
+        }
+        return;
+      }
+
+      if (copied) {
+        onNotice(t("androidMirrorScreenshotCopied"), false);
+      } else {
+        throw copyError ?? new Error("clipboard copy failed");
+      }
     } catch (err) {
       onNotice(
         t("androidMirrorScreenshotFailed", { error: String(err) }),
@@ -533,6 +605,17 @@ export function AndroidMirrorPanel({
           </span>
         </div>
         <div className="mirror-header-actions">
+          {onOpenSettings && (
+            <Button
+              variant="ghost"
+              size="icon"
+              title={t("settingsSectionAndroid")}
+              aria-label={t("settingsSectionAndroid")}
+              onClick={onOpenSettings}
+            >
+              <Settings size={13} aria-hidden="true" />
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon"

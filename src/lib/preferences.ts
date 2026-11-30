@@ -557,3 +557,38 @@ export function writeLastWirelessHost(endpointOrHost: string) {
     writePreference(LAST_WIRELESS_HOST_KEY, host);
   }
 }
+
+const STREAM_AUTO_LOAD_BODY_KEY = "streamAutoLoadBody";
+
+/** 读取控制台实时会话是否默认自动拉取 ≤128 KB 远端小正文（默认开启）。 */
+export function readStreamAutoLoadBody(): boolean {
+  return readPreference(STREAM_AUTO_LOAD_BODY_KEY, "1") !== "0";
+}
+
+/** 持久化保存控制台实时会话自动拉取小正文开关。 */
+export function writeStreamAutoLoadBody(enabled: boolean) {
+  writePreference(STREAM_AUTO_LOAD_BODY_KEY, enabled ? "1" : "0");
+}
+
+const ANDROID_SCREENSHOT_AUTO_SAVE_KEY = "androidScreenshotAutoSave";
+const ANDROID_SCREENSHOT_DIR_KEY = "androidScreenshotDir";
+
+/** 读取 Android 投屏截图时是否自动保存 PNG 到本地目录（默认开启，并保留剪贴板复制）。 */
+export function readAndroidScreenshotAutoSave(): boolean {
+  return readPreference(ANDROID_SCREENSHOT_AUTO_SAVE_KEY, "1") !== "0";
+}
+
+/** 持久化保存 Android 投屏截图自动保存开关。 */
+export function writeAndroidScreenshotAutoSave(enabled: boolean) {
+  writePreference(ANDROID_SCREENSHOT_AUTO_SAVE_KEY, enabled ? "1" : "0");
+}
+
+/** 读取 Android 投屏截图自定义保存目录（空字符串表示使用系统默认下载目录）。 */
+export function readAndroidScreenshotDir(): string {
+  return readPreference(ANDROID_SCREENSHOT_DIR_KEY, "").trim();
+}
+
+/** 持久化保存 Android 投屏截图保存目录（空字符串恢复默认下载目录）。 */
+export function writeAndroidScreenshotDir(dir: string) {
+  writePreference(ANDROID_SCREENSHOT_DIR_KEY, dir.trim());
+}

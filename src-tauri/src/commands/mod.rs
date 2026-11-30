@@ -1738,3 +1738,87 @@ pub async fn discover_android_wireless_services(
     let mgr = Arc::clone(&state.android_mirror);
     mgr.discover_wireless_services(&app, custom_port).await
 }
+
+#[tauri::command]
+pub async fn restart_android_adb_server(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    custom_port: Option<u16>,
+) -> Result<crate::mirror::AndroidMirrorEnvironment> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.restart_adb_server(&app, custom_port).await
+}
+
+#[tauri::command]
+pub fn open_local_network_settings() -> Result<bool> {
+    crate::mirror::open_local_network_settings()
+}
+
+#[tauri::command]
+pub fn default_android_screenshot_dir(app: tauri::AppHandle) -> Result<String> {
+    crate::mirror::default_screenshot_dir(&app).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn pick_directory(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    default_path: Option<String>,
+) -> Result<Option<String>> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app.dialog().file();
+        if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+            builder = builder.set_title(&t);
+        }
+        if let Some(dir) = default_path.filter(|s| !s.trim().is_empty()) {
+            let p = std::path::PathBuf::from(dir);
+            if p.is_dir() {
+                builder = builder.set_directory(p);
+            }
+        }
+        builder
+            .blocking_pick_folder()
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|_| "internalError")?;
+    Ok(picked)
+}
+
+#[tauri::command]
+pub async fn save_android_screenshot(
+    app: tauri::AppHandle,
+    png_base64: String,
+    device_name: Option<String>,
+    directory: Option<String>,
+) -> Result<crate::mirror::SavedScreenshotInfo> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::mirror::save_screenshot_base64(
+            &app,
+            &png_base64,
+            device_name.as_deref(),
+            directory.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
+}
+
+#[tauri::command]
+pub async fn reveal_path_in_folder(app: tauri::AppHandle, path: String) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = std::path::PathBuf::from(path.trim());
+    if !target.exists() {
+        return Err("目标路径不存在".into());
+    }
+    if target.is_dir() {
+        app.opener()
+            .open_path(target.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|e| format!("无法打开目录: {e}"))
+    } else {
+        app.opener()
+            .reveal_item_in_dir(&target)
+            .map_err(|e| format!("无法定位文件: {e}"))
+    }
+}

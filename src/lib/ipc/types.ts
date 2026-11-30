@@ -226,6 +226,12 @@ export interface WirelessActionResult {
   env: AndroidMirrorEnvironment;
 }
 
+export interface SavedScreenshotInfo {
+  path: string;
+  fileName: string;
+  dir: string;
+}
+
 export type RequestSortField = "time" | "duration" | "size";
 export type SortDirection = "asc" | "desc";
 

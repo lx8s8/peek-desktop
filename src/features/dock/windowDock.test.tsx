@@ -37,6 +37,8 @@ vi.mock("../../lib/ipc/client", () => ({
     disconnectAndroidWireless: vi.fn(),
     switchAndroidUsbToWireless: vi.fn(),
     discoverAndroidWirelessServices: vi.fn().mockResolvedValue([]),
+    restartAndroidAdbServer: vi.fn(),
+    openLocalNetworkSettings: vi.fn().mockResolvedValue(true),
   },
 }));
 
@@ -214,12 +216,12 @@ describe("WindowDockPickerDialog", () => {
     );
 
     const installBtn = await screen.findByRole("button", {
-      name: "一键自动安装精简组件",
+      name: "安装 ADB 组件",
     });
     fireEvent.click(installBtn);
 
     expect(await screen.findByText("Pixel 9 Pro")).toBeTruthy();
-    expect(screen.getByText("Peek 内置精简 ADB 已就绪")).toBeTruthy();
+    expect(screen.getByText("内置 ADB 已就绪")).toBeTruthy();
     expect(api.prepareAndroidMirrorEnv).toHaveBeenCalledOnce();
   });
 
@@ -388,7 +390,7 @@ describe("WindowDockPickerDialog", () => {
 
     // 1. 空列表状态下点击无线连接入口，自动启动扫码配对并渲染二维码与倒计时
     const cta = await screen.findByRole("button", {
-      name: "USB 口异常？试试无线 ADB 扫码连接",
+      name: "使用无线 ADB 连接",
     });
     fireEvent.click(cta);
 
@@ -448,7 +450,7 @@ describe("WindowDockPickerDialog", () => {
       ),
     );
 
-    // 5. 点击无线设备断开按钮精确透传设备所属 adbPort 5038
+    // 5. 点击无线设备断开按钮精确透传设备所属 adbPort 5038，点击「重启 ADB」调用后端重启
     fireEvent.click(screen.getByRole("button", { name: "断开无线连接" }));
     await waitFor(() =>
       expect(api.disconnectAndroidWireless).toHaveBeenCalledWith(
@@ -456,6 +458,107 @@ describe("WindowDockPickerDialog", () => {
         { devicePort: 5038, customPort: null },
       ),
     );
+
+    vi.mocked(api.restartAndroidAdbServer).mockResolvedValueOnce({
+      adbAvailable: true,
+      adbPath: "/usr/local/bin/adb",
+      adbManaged: false,
+      adbPort: 5038,
+      serverReady: true,
+      devices: [],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重启 ADB" }));
+    await waitFor(() =>
+      expect(api.restartAndroidAdbServer).toHaveBeenCalledWith(null),
+    );
+  });
+
+  it("在 macOS 遇到本地网络拦截错误时展示「打开本地网络设置」按钮并可一键直达", async () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      "platform",
+    );
+    Object.defineProperty(window.navigator, "platform", {
+      value: "MacIntel",
+      configurable: true,
+    });
+    try {
+      vi.mocked(api.listAndroidDevices).mockResolvedValue({
+        adbAvailable: true,
+        adbPath: "/usr/local/bin/adb",
+        adbManaged: false,
+        adbPort: 5038,
+        serverReady: true,
+        devices: [],
+      });
+      let qrEmit:
+        | ((evt: {
+            sessionId: string;
+            stage: string;
+            detail: string;
+            endpoint: string | null;
+            deviceSerial: string | null;
+          }) => void)
+        | null = null;
+      vi.mocked(api.startAndroidWirelessQr).mockImplementation(
+        async (onEvt) => {
+          qrEmit = onEvt;
+          return {
+            sessionId: "qr-mac-net",
+            serviceName: "peek-adb-macnet1234",
+            password: "PassWord123456",
+            qrPayload: "WIFI:T:ADB;S:peek-adb-macnet1234;P:PassWord123456;;",
+            adbPort: 5038,
+            expiresInSecs: 180,
+          };
+        },
+      );
+
+      render(
+        <WindowDockPickerDialog
+          mode="sideLeft"
+          attachedWindowId={null}
+          onModeChange={vi.fn()}
+          onSelectWindow={vi.fn()}
+          onDetach={vi.fn()}
+          onStartAndroidMirror={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "使用无线 ADB 连接" }),
+      );
+      await screen.findByRole("img", { name: "Android 无线调试配对二维码" });
+
+      // 头部快捷入口可直接打开本地网络设置
+      fireEvent.click(screen.getByRole("button", { name: "本地网络设置" }));
+      await waitFor(() =>
+        expect(api.openLocalNetworkSettings).toHaveBeenCalledTimes(1),
+      );
+
+      // 收到本地网络拦截报错时，状态条内直接展示「打开本地网络设置」按钮
+      qrEmit!({
+        sessionId: "qr-mac-net",
+        stage: "error",
+        detail:
+          "无法连接设备 192.168.13.128:40255（No route to host）。请先在 macOS「系统设置 → 隐私与安全性 → 本地网络」中允许 Peek Desktop。",
+        endpoint: "192.168.13.128:40255",
+        deviceSerial: null,
+      });
+
+      const openBtn = await screen.findByRole("button", {
+        name: "打开本地网络设置",
+      });
+      fireEvent.click(openBtn);
+      await waitFor(() =>
+        expect(api.openLocalNetworkSettings).toHaveBeenCalledTimes(2),
+      );
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(window.navigator, "platform", originalPlatform);
+      }
+    }
   });
 
   it("支持在线 USB 真机一键转无线，且本机无 ADB 时点无线连接会先走带进度条精简安装", async () => {
@@ -608,7 +711,7 @@ describe("WindowDockPickerDialog", () => {
     expect(screen.getByText("Peek Docs")).toBeTruthy();
 
     // 切换停靠方向
-    fireEvent.click(screen.getByRole("radio", { name: "右侧无缝一体" }));
+    fireEvent.click(screen.getByRole("radio", { name: "停靠右侧" }));
     expect(onModeChange).toHaveBeenCalledWith("sideRight");
 
     // 关键词过滤仅保留模拟器

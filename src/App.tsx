@@ -41,6 +41,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Settings,
   SlidersHorizontal,
   Sun,
   Terminal,
@@ -133,7 +134,10 @@ import type {
 } from "./lib/ipc/types";
 import {
   formatBytes,
+  readAndroidAdbPort,
   readAndroidMirrorWidth,
+  readAndroidScreenshotAutoSave,
+  readAndroidScreenshotDir,
   readBizErrorRule,
   readDeviceAliases,
   readFilterPresets,
@@ -141,20 +145,28 @@ import {
   readListenerPrefs,
   readPreference,
   readSidebarCollapsed,
+  readStreamAutoCollapseLines,
+  readStreamAutoLoadBody,
   readWindowDockPrefs,
   resolveDeviceDisplay,
+  writeAndroidAdbPort,
   writeAndroidMirrorWidth,
+  writeAndroidScreenshotAutoSave,
+  writeAndroidScreenshotDir,
   writeBizErrorRule,
   writeDeviceAlias,
   writeFilterPresets,
   writeGlobalNoiseConfig,
   writePreference,
   writeSidebarCollapsed,
+  writeStreamAutoCollapseLines,
+  writeStreamAutoLoadBody,
   writeWindowDockPrefs,
   type GlobalNoiseConfig,
   type NetworkFilterPreset,
   type WindowDockPrefs,
 } from "./lib/preferences";
+import type { SettingsSection } from "./features/settings/SettingsDialog";
 import "./lib/i18n";
 import "./App.css";
 
@@ -202,6 +214,11 @@ const LazyWindowDockPickerDialog = lazy(() =>
 const LazyAndroidMirrorPanel = lazy(() =>
   import("./features/mirror/AndroidMirrorPanel").then((m) => ({
     default: m.AndroidMirrorPanel,
+  })),
+);
+const LazySettingsDialog = lazy(() =>
+  import("./features/settings/SettingsDialog").then((m) => ({
+    default: m.SettingsDialog,
   })),
 );
 
@@ -359,7 +376,23 @@ export default function App() {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection | null>(null);
   const [dockPickerOpen, setDockPickerOpen] = useState(false);
+  const [streamAutoCollapseLines, setStreamAutoCollapseLines] =
+    useState<number>(() => readStreamAutoCollapseLines());
+  const [streamAutoLoadBody, setStreamAutoLoadBody] = useState<boolean>(() =>
+    readStreamAutoLoadBody(),
+  );
+  const [screenshotAutoSave, setScreenshotAutoSave] = useState<boolean>(() =>
+    readAndroidScreenshotAutoSave(),
+  );
+  const [screenshotDir, setScreenshotDir] = useState<string>(() =>
+    readAndroidScreenshotDir(),
+  );
+  const [adbPort, setAdbPort] = useState<number | null>(() =>
+    readAndroidAdbPort(),
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     readSidebarCollapsed(),
   );
@@ -833,9 +866,19 @@ export default function App() {
     });
   }, [companionActive, updateDockPrefs]);
 
-  // ⌘/Ctrl + B 快捷切换左侧会话栏显隐（与主流 IDE / 调试工具一致）
+  // ⌘/Ctrl + B 快捷切换左侧会话栏显隐，⌘/Ctrl + , 打开应用设置
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key === ","
+      ) {
+        event.preventDefault();
+        setSettingsSection((prev) => (prev ? null : "general"));
+        return;
+      }
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
@@ -1545,6 +1588,18 @@ export default function App() {
         run: handleToggleSidebar,
       },
       {
+        id: "cmd:settings",
+        group: t("paletteGroupActions"),
+        title: t("paletteOpenSettings"),
+        shortcut: "⌘,",
+        keywords:
+          "settings preferences json fold screenshot adb 设置 偏好 截图 折叠",
+        run: () => {
+          setAdbPort(readAndroidAdbPort());
+          setSettingsSection("general");
+        },
+      },
+      {
         id: "cmd:window-dock",
         group: t("paletteGroupActions"),
         title: t("windowDockPaletteAttach"),
@@ -1857,6 +1912,18 @@ export default function App() {
           <Button
             size="icon"
             variant="ghost"
+            onClick={() => {
+              setAdbPort(readAndroidAdbPort());
+              setSettingsSection("general");
+            }}
+            aria-label={t("settingsBtn")}
+            title={`${t("settingsTitle")} (⌘/Ctrl+,)`}
+          >
+            <Settings />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
             onClick={() => commands.dispatch("view.language")}
             aria-label={t("language")}
             title={t("language")}
@@ -1954,12 +2021,18 @@ export default function App() {
             <LazyAndroidMirrorPanel
               session={mirrorSession}
               width={mirrorWidth}
+              screenshotAutoSave={screenshotAutoSave}
+              screenshotDir={screenshotDir}
               onWidthChange={setMirrorWidth}
               onWidthCommit={(w) => {
                 setMirrorWidth(w);
                 writeAndroidMirrorWidth(w);
               }}
               onSwitchDevice={() => setDockPickerOpen(true)}
+              onOpenSettings={() => {
+                setAdbPort(readAndroidAdbPort());
+                setSettingsSection("android");
+              }}
               onReconnect={async () => {
                 try {
                   const next = await api.startAndroidMirror(
@@ -1972,7 +2045,9 @@ export default function App() {
                 }
               }}
               onStop={() => void handleStopAndroidMirror()}
-              onNotice={(text, error = false) => setNotice({ text, error })}
+              onNotice={(text, error = false, action) =>
+                setNotice({ text, error, action })
+              }
             />
           </Suspense>
         )}
@@ -2128,10 +2203,15 @@ export default function App() {
                       }}
                       live={!!active?.deviceId && !!active?.online}
                       range={view.range}
-                      view={view.stream}
+                      view={{
+                        ...view.stream,
+                        autoLoadBody: streamAutoLoadBody,
+                      }}
+                      autoCollapseLines={streamAutoCollapseLines}
                       selected={view.streamSelected}
                       locateEntry={streamLocate}
                       onLocateHandled={() => setStreamLocate(null)}
+                      onOpenSettings={() => setSettingsSection("console")}
                       version={`${active?.version ?? 0}:${(independentRun
                         ? [independentRun]
                         : runs
@@ -3152,6 +3232,59 @@ export default function App() {
           <LazyCommandPalette
             actions={paletteActions}
             onClose={() => setPaletteOpen(false)}
+          />
+        )}
+        {settingsSection && (
+          <LazySettingsDialog
+            initialSection={settingsSection}
+            theme={theme === "dark" ? "dark" : "light"}
+            language={i18n.language}
+            autoCheckUpdates={autoCheckUpdates}
+            collapseSidebarOnCompanion={dockPrefs.collapseSidebar}
+            streamAutoCollapseLines={streamAutoCollapseLines}
+            streamAutoLoadBody={streamAutoLoadBody}
+            screenshotAutoSave={screenshotAutoSave}
+            screenshotDir={screenshotDir}
+            adbPort={adbPort}
+            onThemeChange={(next) => {
+              setTheme(next);
+              writePreference("theme", next);
+            }}
+            onLanguageChange={(next) => {
+              void i18n.changeLanguage(next);
+              writePreference("language", next);
+            }}
+            onAutoCheckUpdatesChange={setAutoCheckUpdates}
+            onCollapseSidebarOnCompanionChange={(enabled) =>
+              updateDockPrefs((prev) => ({
+                ...prev,
+                collapseSidebar: enabled,
+              }))
+            }
+            onStreamAutoCollapseLinesChange={(lines) => {
+              setStreamAutoCollapseLines(lines);
+              writeStreamAutoCollapseLines(lines);
+              updateView({ stream: { ...view.stream, expandedBlocks: [] } });
+            }}
+            onStreamAutoLoadBodyChange={(enabled) => {
+              setStreamAutoLoadBody(enabled);
+              writeStreamAutoLoadBody(enabled);
+              updateView({ stream: { ...view.stream, autoLoadBody: enabled } });
+            }}
+            onScreenshotAutoSaveChange={(enabled) => {
+              setScreenshotAutoSave(enabled);
+              writeAndroidScreenshotAutoSave(enabled);
+            }}
+            onScreenshotDirChange={(dir) => {
+              setScreenshotDir(dir);
+              writeAndroidScreenshotDir(dir);
+            }}
+            onAdbPortChange={(port) => {
+              setAdbPort(port);
+              writeAndroidAdbPort(port);
+            }}
+            onNotice={(text, error = false) => setNotice({ text, error })}
+            onClose={() => setSettingsSection(null)}
           />
         )}
       </Suspense>

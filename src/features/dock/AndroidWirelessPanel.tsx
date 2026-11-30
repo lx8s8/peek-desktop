@@ -6,13 +6,15 @@ import {
   QrCode,
   Radio,
   RefreshCw,
+  RotateCcw,
+  Shield,
   Wifi,
   X,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/button";
-import { api } from "../../lib/ipc/client";
+import { api, desktop } from "../../lib/ipc/client";
 import {
   readLastWirelessHost,
   writeLastWirelessHost,
@@ -37,6 +39,18 @@ export interface AndroidWirelessPanelProps {
   onClose: () => void;
 }
 
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /mac/i.test(navigator.platform || navigator.userAgent || "");
+}
+
+function isLocalNetworkErrorText(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return /本地网络|local network|no route to host|host is down|operation not permitted/i.test(
+    text,
+  );
+}
+
 /** Android 无线 ADB 配对与直连面板：支持 Android 11+ 扫码自动配对、6 位配对码与 IP:端口 / mDNS 一键直连。 */
 export function AndroidWirelessPanel({
   customPort,
@@ -48,6 +62,7 @@ export function AndroidWirelessPanel({
   onClose,
 }: AndroidWirelessPanelProps) {
   const { t } = useTranslation();
+  const showMacLocalNetworkEntry = desktop && isMacPlatform();
   const [mode, setMode] = useState<WirelessMode>("qr");
 
   // 扫码配对状态
@@ -80,6 +95,7 @@ export function AndroidWirelessPanel({
   const [lanDevices, setLanDevices] = useState<WirelessMdnsDevice[]>([]);
 
   // 统一表单提示与错误反馈
+  const [restartingAdb, setRestartingAdb] = useState(false);
   const [actionNotice, setActionNotice] = useState<{
     text: string;
     error: boolean;
@@ -219,6 +235,38 @@ export function AndroidWirelessPanel({
     }
   };
 
+  const handleOpenLocalNetworkSettings = async () => {
+    try {
+      await api.openLocalNetworkSettings();
+    } catch (err) {
+      setActionNotice({ text: String(err), error: true });
+    }
+  };
+
+  const handleRestartAdb = async () => {
+    if (restartingAdb || disabled) return;
+    setRestartingAdb(true);
+    setActionNotice(null);
+    setQrError(null);
+    try {
+      const updated = await api.restartAndroidAdbServer(customPort);
+      onEnvUpdated(updated);
+      setActionNotice({
+        text: t("androidWirelessRestartedNotice"),
+        error: false,
+      });
+      if (mode === "qr") {
+        await startQrSession();
+      } else if (mode === "connect") {
+        await scanLanServices();
+      }
+    } catch (err) {
+      setActionNotice({ text: String(err), error: true });
+    } finally {
+      setRestartingAdb(false);
+    }
+  };
+
   const connectedSerials = devices.filter((d) => d.ready).map((d) => d.serial);
 
   const availableLanDevices = lanDevices.filter(
@@ -291,17 +339,43 @@ export function AndroidWirelessPanel({
             </button>
           </div>
         </div>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={t("dismiss")}
-          onClick={() => {
-            stopQrSafely();
-            onClose();
-          }}
-        >
-          <X size={13} />
-        </Button>
+        <div className="dock-wireless-head-actions">
+          {showMacLocalNetworkEntry && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={disabled}
+              title={t("androidWirelessLocalNetworkHint")}
+              onClick={() => void handleOpenLocalNetworkSettings()}
+            >
+              <Shield size={11} aria-hidden="true" />
+              {t("androidWirelessLocalNetworkBtn")}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={restartingAdb || disabled}
+            title={t("androidWirelessRestartAdbHint")}
+            onClick={() => void handleRestartAdb()}
+          >
+            <RotateCcw size={11} aria-hidden="true" />
+            {restartingAdb
+              ? t("androidWirelessRestartingAdb")
+              : t("androidWirelessRestartAdb")}
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={t("dismiss")}
+            onClick={() => {
+              stopQrSafely();
+              onClose();
+            }}
+          >
+            <X size={13} />
+          </Button>
+        </div>
       </div>
 
       {mode === "qr" && (
@@ -353,8 +427,21 @@ export function AndroidWirelessPanel({
               {t("androidWirelessAndroid11Note")}
             </p>
             {qrError ? (
-              <div className="inline-note warning" role="alert">
-                {qrError}
+              <div
+                className="inline-note warning dock-wireless-inline-alert"
+                role="alert"
+              >
+                <span>{qrError}</span>
+                {showMacLocalNetworkEntry &&
+                  isLocalNetworkErrorText(qrError) && (
+                    <Button
+                      size="sm"
+                      onClick={() => void handleOpenLocalNetworkSettings()}
+                    >
+                      <Shield size={11} aria-hidden="true" />
+                      {t("androidWirelessLocalNetworkOpenBtn")}
+                    </Button>
+                  )}
               </div>
             ) : (
               <div
@@ -382,6 +469,17 @@ export function AndroidWirelessPanel({
                     {t("androidWirelessStartMirrorNow")}
                   </Button>
                 )}
+                {qrProgress?.stage === "error" &&
+                  showMacLocalNetworkEntry &&
+                  isLocalNetworkErrorText(qrProgress.detail) && (
+                    <Button
+                      size="sm"
+                      onClick={() => void handleOpenLocalNetworkSettings()}
+                    >
+                      <Shield size={11} aria-hidden="true" />
+                      {t("androidWirelessLocalNetworkOpenBtn")}
+                    </Button>
+                  )}
                 {qrProgress?.stage === "paired_manual_connect" && (
                   <Button
                     size="sm"
@@ -561,10 +659,21 @@ export function AndroidWirelessPanel({
 
       {actionNotice && (
         <div
-          className={`inline-note${actionNotice.error ? " warning" : ""}`}
+          className={`inline-note${actionNotice.error ? " warning dock-wireless-inline-alert" : ""}`}
           role={actionNotice.error ? "alert" : "status"}
         >
-          {actionNotice.text}
+          <span>{actionNotice.text}</span>
+          {actionNotice.error &&
+            showMacLocalNetworkEntry &&
+            isLocalNetworkErrorText(actionNotice.text) && (
+              <Button
+                size="sm"
+                onClick={() => void handleOpenLocalNetworkSettings()}
+              >
+                <Shield size={11} aria-hidden="true" />
+                {t("androidWirelessLocalNetworkOpenBtn")}
+              </Button>
+            )}
         </div>
       )}
 

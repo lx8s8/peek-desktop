@@ -8,6 +8,7 @@ mod wireless;
 
 pub use wireless::{
     WirelessActionResult, WirelessMdnsDevice, WirelessQrProgress, WirelessQrSession,
+    open_local_network_settings,
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -1893,6 +1894,122 @@ impl AndroidMirrorManager {
     }
 }
 
+/// 截图自动保存到本地目录的结果信息。
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedScreenshotInfo {
+    pub path: String,
+    pub file_name: String,
+    pub dir: String,
+}
+
+const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const MAX_SCREENSHOT_PNG_BYTES: usize = 32 * 1024 * 1024;
+
+/// 获取 Android 投屏截图默认保存目录（macOS / Windows / Linux 均优先系统「下载」目录）。
+pub fn default_screenshot_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(dir) = app.path().download_dir() {
+        return Ok(dir);
+    }
+    if let Ok(dir) = app.path().desktop_dir() {
+        return Ok(dir);
+    }
+    app.path()
+        .home_dir()
+        .map_err(|e| format!("无法获取默认下载目录: {e}"))
+}
+
+/// 净化设备名用于文件名，剔除跨平台非法路径字符并限制长度。
+pub fn sanitize_device_filename(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        let forbidden = ch.is_control()
+            || matches!(
+                ch,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | ' ' | '\t'
+            );
+        if forbidden {
+            if !out.is_empty() && !prev_dash {
+                out.push('-');
+                prev_dash = true;
+            }
+        } else {
+            out.push(ch);
+            prev_dash = false;
+            if out.chars().count() >= 36 {
+                break;
+            }
+        }
+    }
+    let cleaned = out.trim_matches(|c| c == '-' || c == '.' || c == '_');
+    if cleaned.is_empty() {
+        "device".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// 校验 PNG 数据并原子写入指定目录（同秒碰撞自动递增序号，避免覆盖旧截图）。
+pub fn write_png_screenshot_to_dir(
+    dir: &Path,
+    device_name: &str,
+    png_bytes: &[u8],
+) -> Result<SavedScreenshotInfo, String> {
+    if png_bytes.len() < PNG_MAGIC.len() || png_bytes.len() > MAX_SCREENSHOT_PNG_BYTES {
+        return Err("截图图片体积异常".into());
+    }
+    if png_bytes[..PNG_MAGIC.len()] != PNG_MAGIC {
+        return Err("截图数据不是有效的 PNG 格式".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建截图保存目录: {e}"))?;
+
+    let safe_device = sanitize_device_filename(device_name);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let stamp = chrono::DateTime::from_timestamp(now_secs, 0)
+        .map(|dt| dt.format("%Y%m%d-%H%M%S").to_string())
+        .unwrap_or_else(|| now_secs.to_string());
+    let mut candidate_name = format!("peek-android-{safe_device}-{stamp}.png");
+    let mut target_path = dir.join(&candidate_name);
+    let mut suffix = 1u32;
+    while target_path.exists() && suffix < 100 {
+        candidate_name = format!("peek-android-{safe_device}-{stamp}-{suffix}.png");
+        target_path = dir.join(&candidate_name);
+        suffix += 1;
+    }
+
+    std::fs::write(&target_path, png_bytes).map_err(|e| format!("保存截图文件失败: {e}"))?;
+    Ok(SavedScreenshotInfo {
+        path: target_path.to_string_lossy().into_owned(),
+        file_name: candidate_name,
+        dir: dir.to_string_lossy().into_owned(),
+    })
+}
+
+/// 解码前端上传的 PNG base64 截图并写入目标目录（未指定目录时默认写入系统下载目录）。
+pub fn save_screenshot_base64(
+    app: &AppHandle,
+    png_base64: &str,
+    device_name: Option<&str>,
+    directory: Option<&str>,
+) -> Result<SavedScreenshotInfo, String> {
+    use base64::Engine;
+    let raw = png_base64.trim();
+    let payload = raw.strip_prefix("data:image/png;base64,").unwrap_or(raw);
+    let png_bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .map_err(|e| format!("解码截图数据失败: {e}"))?;
+
+    let target_dir = match directory.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => PathBuf::from(custom),
+        None => default_screenshot_dir(app)?,
+    };
+    write_png_screenshot_to_dir(&target_dir, device_name.unwrap_or("device"), &png_bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2014,6 +2131,28 @@ adb -L tcp:5037 fork-server server --reply-fd 4
             .min(zip_bytes.len());
         let extracted = extract_single_remote_entry(&zip_bytes[start..end], adb_entry).unwrap();
         assert_eq!(extracted, b"synthetic-adb-binary-payload-v1");
+    }
+
+    #[test]
+    fn saves_valid_png_screenshot_with_safe_filename_and_deduplication() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake_png = PNG_MAGIC.to_vec();
+        fake_png.extend_from_slice(&[0u8; 32]);
+
+        assert!(write_png_screenshot_to_dir(dir.path(), "Pixel 7", b"not-a-png").is_err());
+        assert_eq!(
+            sanitize_device_filename("Pixel 7 Pro / Test:01*?"),
+            "Pixel-7-Pro-Test-01"
+        );
+        assert_eq!(sanitize_device_filename("   ///  "), "device");
+
+        let first = write_png_screenshot_to_dir(dir.path(), "Pixel 7", &fake_png).unwrap();
+        let second = write_png_screenshot_to_dir(dir.path(), "Pixel 7", &fake_png).unwrap();
+        assert!(first.file_name.starts_with("peek-android-Pixel-7-"));
+        assert!(first.file_name.ends_with(".png"));
+        assert_ne!(first.path, second.path);
+        assert_eq!(std::fs::read(&first.path).unwrap(), fake_png);
+        assert_eq!(std::fs::read(&second.path).unwrap(), fake_png);
     }
 
     #[test]

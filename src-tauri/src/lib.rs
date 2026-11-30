@@ -139,6 +139,12 @@ pub fn run() {
             commands::disconnect_android_wireless,
             commands::switch_android_usb_to_wireless,
             commands::discover_android_wireless_services,
+            commands::restart_android_adb_server,
+            commands::open_local_network_settings,
+            commands::default_android_screenshot_dir,
+            commands::pick_directory,
+            commands::save_android_screenshot,
+            commands::reveal_path_in_folder,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Peek Desktop")

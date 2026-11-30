@@ -250,13 +250,16 @@ it("persists auto-collapse line threshold and selectively expands tree-folded JS
 
   const onSelect = vi.fn();
   const onViewChange = vi.fn();
-  render(
+  const onOpenSettings = vi.fn();
+  const { rerender } = render(
     <ConsoleStream
       scope={{ kind: "network", id: "live-1" }}
       version="1:0"
       range={{}}
       view={{ ...emptyStreamView, following: false }}
+      autoCollapseLines={24}
       selected={null}
+      onOpenSettings={onOpenSettings}
       onViewChange={onViewChange}
       onSelect={onSelect}
       onError={vi.fn()}
@@ -271,10 +274,25 @@ it("persists auto-collapse line threshold and selectively expands tree-folded JS
     ),
   );
 
-  // 切换阈值下拉并验证持久化
-  const select = screen.getByLabelText("长 JSON 折叠") as HTMLSelectElement;
-  expect(select.value).toBe("24");
-  fireEvent.change(select, { target: { value: "12" } });
+  // 点击控制台工具栏中的齿轮按钮可直达统一设置界面的控制台分组
+  fireEvent.click(screen.getByRole("button", { name: "控制台" }));
+  expect(onOpenSettings).toHaveBeenCalledOnce();
+
+  // 外部设置修改折叠阈值后，控制台立即透传新阈值重新查询
+  rerender(
+    <ConsoleStream
+      scope={{ kind: "network", id: "live-1" }}
+      version="1:0"
+      range={{}}
+      view={{ ...emptyStreamView, following: false }}
+      autoCollapseLines={12}
+      selected={null}
+      onOpenSettings={onOpenSettings}
+      onViewChange={onViewChange}
+      onSelect={onSelect}
+      onError={vi.fn()}
+    />,
+  );
   await waitFor(() =>
     expect(api.stream).toHaveBeenLastCalledWith(
       { kind: "network", id: "live-1" },

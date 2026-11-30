@@ -416,13 +416,280 @@ async fn resolve_adb_and_port(
     Ok((adb_path, primary_port))
 }
 
-async fn run_adb_pair_once(
+/// 从 `$TMPDIR/adb.<uid>.log` 尾部日志中提取针对指定 `endpoint` 的最近一次配对失败原因。
+pub fn extract_adb_pair_failure_from_log(log_tail: &str, endpoint: &str) -> Option<String> {
+    let mut matched_line: Option<String> = None;
+    let mut fallback_handshake: Option<String> = None;
+    for raw_line in log_tail.lines().rev().take(60) {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains(endpoint)
+            && (line.contains("failed to connect") || line.contains("Failed to start pairing"))
+        {
+            matched_line = Some(line.to_string());
+            break;
+        }
+        if fallback_handshake.is_none()
+            && (line.contains("Handshake failed")
+                || line.contains("Failed to handshake")
+                || line.contains("Unable to start PairingClient"))
+        {
+            fallback_handshake = Some(line.to_string());
+        }
+    }
+    let line = matched_line.or(fallback_handshake)?;
+    if let Some((_, detail)) = line.split_once("]: ") {
+        return Some(detail.trim().to_string());
+    }
+    if let Some(pos) = line.find("failed to connect") {
+        return Some(line[pos..].trim_end_matches(']').trim().to_string());
+    }
+    if let Some(pos) = line.find("Handshake failed") {
+        return Some(line[pos..].trim().to_string());
+    }
+    Some(line)
+}
+
+/// 读取本机临时目录中最新的 `adb.<uid>.log` 末尾 32 KB 文本（仅在 `adb pair` 遇到 `protocol fault` 时用于还原真实原因）。
+fn read_adb_server_log_tail() -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut dirs = Vec::new();
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        dirs.push(PathBuf::from(tmp));
+    }
+    dirs.push(std::env::temp_dir());
+    if !cfg!(target_os = "windows") {
+        dirs.push(PathBuf::from("/tmp"));
+    }
+
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with("adb.") && name_str.ends_with(".log") {
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                if newest.as_ref().is_none_or(|(prev, _)| modified > *prev) {
+                    newest = Some((modified, entry.path()));
+                }
+            }
+        }
+    }
+
+    let (_, path) = newest?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(32 * 1024);
+    let _ = file.seek(SeekFrom::Start(start));
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 判断底层错误文本是否命中 macOS 本地网络权限拦截或局域网路由不可达特征。
+pub fn is_local_network_blocked_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("no route to host")
+        || lower.contains("host is down")
+        || lower.contains("operation not permitted")
+        || lower.contains("permission denied")
+}
+
+/// 强制重启目标端口上的 ADB 守护进程（阻塞版本，供手动重启与配对自救共用）。
+fn restart_adb_server_blocking(adb: &Path, adb_port: u16) {
+    let kill_args = vec!["-P".into(), adb_port.to_string(), "kill-server".into()];
+    let _ = run_adb_blocking(adb, adb_port, &kill_args, Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(250));
+    ensure_adb_server_started(adb, adb_port);
+}
+
+/// 在 macOS 上打开「系统设置 → 隐私与安全性 → 本地网络」授权面板；非 macOS 返回 `Ok(false)`。
+pub fn open_local_network_settings() -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        StdCommand::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")
+            .status()
+            .map_err(|e| format!("无法打开 macOS 本地网络系统设置：{e}"))?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(false)
+    }
+}
+
+/// 检测当前进程（Peek Desktop 自身）是否能路由到达目标无线设备（收到连接成功或 ConnectionRefused 均说明局域网路由畅通）。
+fn probe_endpoint_route_reachable(endpoint: &str) -> bool {
+    let Ok(addr) = endpoint.parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
+        Ok(_) => true,
+        Err(err) => err.kind() == std::io::ErrorKind::ConnectionRefused,
+    }
+}
+
+fn format_adb_pair_protocol_fault_message(
+    adb_port: u16,
+    endpoint: &str,
+    raw_err: &str,
+    log_detail: Option<&str>,
+    is_macos: bool,
+    self_route_reachable: bool,
+    auto_recovered_attempted: bool,
+) -> String {
+    if let Some(detail) = log_detail {
+        let lower = detail.to_ascii_lowercase();
+        if is_local_network_blocked_error(detail) {
+            if is_macos && self_route_reachable {
+                if auto_recovered_attempted {
+                    return format!(
+                        "已自动重启后台 ADB（:{adb_port}），但配对仍被 macOS 本地网络拦截（No route to host）。请打开「系统设置 → 隐私与安全性 → 本地网络」重新开关 Peek Desktop 后重试。"
+                    );
+                }
+                return format!(
+                    "后台 ADB 服务（:{adb_port}）被 macOS 本地网络权限拦截（No route to host）。请打开「系统设置 → 隐私与安全性 → 本地网络」允许 Peek Desktop，然后点击「重启 ADB」重试。"
+                );
+            }
+            if is_macos {
+                return format!(
+                    "无法连接设备 {endpoint}（{detail}）。请先在 macOS「系统设置 → 隐私与安全性 → 本地网络」中允许 Peek Desktop，并确认手机与电脑在同一 Wi-Fi 且未开启 AP 隔离。"
+                );
+            }
+            return format!(
+                "无法连接设备 {endpoint}（{detail}），请确认手机与电脑在同一局域网且未开启路由器 AP 隔离。"
+            );
+        }
+        if lower.contains("connection refused") {
+            return format!(
+                "设备 {endpoint} 拒绝了配对连接（配对弹窗可能已关闭或端口已变更），请重新打开手机配对界面后重试。"
+            );
+        }
+        return format!(
+            "无线配对失败（{detail}），可尝试点击「重启 ADB」后重新扫码或核对配对端口。"
+        );
+    }
+    if is_macos {
+        return format!(
+            "无线配对握手中断（{raw_err}）。请检查 macOS「隐私与安全性 → 本地网络」是否已允许 Peek Desktop，并点击「重启 ADB」重试。"
+        );
+    }
+    format!(
+        "无线配对握手中断（{raw_err}）。可尝试点击「重启 ADB」后重试，并确认手机与电脑在同一局域网。"
+    )
+}
+
+struct PairFaultInspection {
+    log_detail: Option<String>,
+    self_route_reachable: bool,
+    can_auto_recover: bool,
+}
+
+fn inspect_adb_pair_protocol_fault(endpoint: &str) -> PairFaultInspection {
+    let log_detail = read_adb_server_log_tail()
+        .as_deref()
+        .and_then(|tail| extract_adb_pair_failure_from_log(tail, endpoint));
+    let blocked = log_detail
+        .as_deref()
+        .is_some_and(is_local_network_blocked_error);
+    let self_route_reachable = if cfg!(target_os = "macos") && blocked {
+        probe_endpoint_route_reachable(endpoint)
+    } else {
+        false
+    };
+    let can_auto_recover = cfg!(target_os = "macos") && blocked && self_route_reachable;
+    PairFaultInspection {
+        log_detail,
+        self_route_reachable,
+        can_auto_recover,
+    }
+}
+
+/// 执行 `adb pair`，当 macOS 上旧后台 ADB 进程被本地网络拦截而当前 Peek 进程本身路由畅通时，自动重启 ADB 并重试一次。
+async fn run_adb_pair_with_recovery<F>(
     adb: &Path,
     adb_port: u16,
     endpoint: &str,
     code: &str,
-) -> Result<String, String> {
-    let out = run_adb_checked(adb, adb_port, &["pair", endpoint, code]).await?;
+    on_recovering: F,
+) -> Result<String, String>
+where
+    F: Fn(),
+{
+    let first_res = run_adb_checked(adb, adb_port, &["pair", endpoint, code]).await;
+    let out = match first_res {
+        Ok(text) => text,
+        Err(raw_err) => {
+            if !raw_err.to_ascii_lowercase().contains("protocol fault") {
+                return Err(raw_err);
+            }
+            let endpoint_owned = endpoint.to_string();
+            let inspection = tokio::task::spawn_blocking(move || {
+                inspect_adb_pair_protocol_fault(&endpoint_owned)
+            })
+            .await
+            .map_err(|_| raw_err.clone())?;
+
+            if inspection.can_auto_recover {
+                on_recovering();
+                let adb_owned = adb.to_path_buf();
+                let _ = tokio::task::spawn_blocking(move || {
+                    restart_adb_server_blocking(&adb_owned, adb_port);
+                })
+                .await;
+
+                match run_adb_checked(adb, adb_port, &["pair", endpoint, code]).await {
+                    Ok(retry_text) => retry_text,
+                    Err(retry_err) => {
+                        if retry_err.to_ascii_lowercase().contains("protocol fault") {
+                            let ep2 = endpoint.to_string();
+                            let raw2 = retry_err.clone();
+                            let msg = tokio::task::spawn_blocking(move || {
+                                let second = inspect_adb_pair_protocol_fault(&ep2);
+                                format_adb_pair_protocol_fault_message(
+                                    adb_port,
+                                    &ep2,
+                                    &raw2,
+                                    second.log_detail.as_deref(),
+                                    cfg!(target_os = "macos"),
+                                    second.self_route_reachable,
+                                    true,
+                                )
+                            })
+                            .await
+                            .unwrap_or(retry_err);
+                            return Err(msg);
+                        }
+                        return Err(retry_err);
+                    }
+                }
+            } else {
+                let msg = format_adb_pair_protocol_fault_message(
+                    adb_port,
+                    endpoint,
+                    &raw_err,
+                    inspection.log_detail.as_deref(),
+                    cfg!(target_os = "macos"),
+                    inspection.self_route_reachable,
+                    false,
+                );
+                return Err(msg);
+            }
+        }
+    };
     let trimmed = out.trim().to_string();
     if !is_adb_pair_success(&trimmed) {
         return Err(if trimmed.is_empty() {
@@ -445,6 +712,51 @@ async fn run_adb_connect_once(adb: &Path, adb_port: u16, endpoint: &str) -> Resu
         });
     }
     Ok(trimmed)
+}
+
+/// 面向用户手动直连的 `adb connect`：在 macOS 遇到旧 ADB 本地网络拦截时自动重启 ADB 重试一次，
+/// 若应用自身亦未获本地网络权限则附带明确的权限引导文案。
+async fn run_adb_connect_with_recovery(
+    adb: &Path,
+    adb_port: u16,
+    endpoint: &str,
+) -> Result<String, String> {
+    match run_adb_connect_once(adb, adb_port, endpoint).await {
+        Ok(ok) => Ok(ok),
+        Err(first_err) => {
+            if !cfg!(target_os = "macos") || !is_local_network_blocked_error(&first_err) {
+                return Err(first_err);
+            }
+            let ep = endpoint.to_string();
+            let reachable =
+                tokio::task::spawn_blocking(move || probe_endpoint_route_reachable(&ep))
+                    .await
+                    .unwrap_or(false);
+            if reachable {
+                let adb_owned = adb.to_path_buf();
+                let _ = tokio::task::spawn_blocking(move || {
+                    restart_adb_server_blocking(&adb_owned, adb_port);
+                })
+                .await;
+                match run_adb_connect_once(adb, adb_port, endpoint).await {
+                    Ok(ok) => Ok(ok),
+                    Err(retry_err) => {
+                        if is_local_network_blocked_error(&retry_err) {
+                            Err(format!(
+                                "已自动重启 ADB（:{adb_port}），但连接 {endpoint} 仍被 macOS 本地网络拦截。请在「系统设置 → 隐私与安全性 → 本地网络」重新开关 Peek Desktop 后重试。"
+                            ))
+                        } else {
+                            Err(retry_err)
+                        }
+                    }
+                }
+            } else {
+                Err(format!(
+                    "无法连接设备 {endpoint}（No route to host）。请先在 macOS「系统设置 → 隐私与安全性 → 本地网络」允许 Peek Desktop，并确认手机与电脑在同一 Wi-Fi。"
+                ))
+            }
+        }
+    }
 }
 
 struct PostPairConnectCtx<'a> {
@@ -682,8 +994,14 @@ impl AndroidMirrorManager {
         .map(|d| d.serial)
         .collect();
 
-        let pair_output =
-            run_adb_pair_once(&adb_path, adb_port, &normalized_pair, &normalized_code).await?;
+        let pair_output = run_adb_pair_with_recovery(
+            &adb_path,
+            adb_port,
+            &normalized_pair,
+            &normalized_code,
+            || {},
+        )
+        .await?;
         let paired_guid = parse_adb_pair_guid(&pair_output);
 
         let (connected, final_endpoint, message) = if let Some(conn_ep) = normalized_connect {
@@ -745,7 +1063,7 @@ impl AndroidMirrorManager {
     ) -> Result<WirelessActionResult, String> {
         let normalized = normalize_wireless_endpoint(&endpoint, Some(5555))?;
         let (adb_path, adb_port) = resolve_adb_and_port(app, custom_port).await?;
-        let output = run_adb_connect_once(&adb_path, adb_port, &normalized).await?;
+        let output = run_adb_connect_with_recovery(&adb_path, adb_port, &normalized).await?;
         let env = self.list_devices(app, custom_port);
         Ok(WirelessActionResult {
             ok: true,
@@ -759,6 +1077,22 @@ impl AndroidMirrorManager {
             connected: true,
             env,
         })
+    }
+
+    /// 重启目标端口上的 ADB 守护进程（常用于解除 macOS 本地网络策略拦截或异常僵死状态）并刷新设备列表。
+    pub async fn restart_adb_server(
+        &self,
+        app: &AppHandle,
+        custom_port: Option<u16>,
+    ) -> Result<AndroidMirrorEnvironment, String> {
+        let (adb_path, adb_port) = resolve_adb_and_port(app, custom_port).await?;
+        let adb_clone = adb_path.clone();
+        tokio::task::spawn_blocking(move || {
+            restart_adb_server_blocking(&adb_clone, adb_port);
+        })
+        .await
+        .map_err(|e| format!("重启 ADB 服务任务中断: {e}"))?;
+        Ok(self.list_devices(app, custom_port))
     }
 
     /// 断开指定的无线 ADB 设备（优先在设备所属 ADB 端口上执行）并刷新设备列表。
@@ -1165,7 +1499,19 @@ async fn run_qr_pairing_background<F>(
     });
 
     let pair_output =
-        match run_adb_pair_once(&adb_path, adb_port, &target.endpoint, &password).await {
+        match run_adb_pair_with_recovery(&adb_path, adb_port, &target.endpoint, &password, || {
+            emit(WirelessQrProgress {
+                session_id: session_id.clone(),
+                stage: "pairing".into(),
+                detail: format!(
+                    "检测到后台 ADB（:{adb_port}）被本地网络拦截，正在自动重启 ADB 并重试配对…"
+                ),
+                endpoint: Some(target.endpoint.clone()),
+                device_serial: None,
+            });
+        })
+        .await
+        {
             Ok(out) => out,
             Err(err) => {
                 mdns_stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1324,6 +1670,44 @@ other-service\t_http._tcp\t192.168.1.2:80
             extract_tls_device_prefix("adb-28191FDHNHXRST-abc123._adb-tls-connect._tcp"),
             Some("adb-28191FDHNHXRST-".into())
         );
+
+        let adb_log = "\
+11-30 16:10:12.870 2501 W adb : network.cpp:149 failed to connect to '192.168.13.128:40255': No route to host
+11-30 16:10:12.871 2501 E adb : pairing_client.cpp:133 Failed to start pairing connection client [failed to connect to '192.168.13.128:40255': No route to host]
+";
+        assert_eq!(
+            extract_adb_pair_failure_from_log(adb_log, "192.168.13.128:40255"),
+            Some("failed to connect to '192.168.13.128:40255': No route to host".into())
+        );
+
+        assert!(is_local_network_blocked_error(
+            "failed to connect to '192.168.13.128:40255': No route to host"
+        ));
+        assert!(is_local_network_blocked_error("Host is down"));
+        assert!(is_local_network_blocked_error("Operation not permitted"));
+        assert!(!is_local_network_blocked_error("Connection refused"));
+
+        let mac_self_blocked = format_adb_pair_protocol_fault_message(
+            5038,
+            "192.168.13.128:40255",
+            "protocol fault",
+            Some("failed to connect to '192.168.13.128:40255': No route to host"),
+            true,
+            false,
+            false,
+        );
+        assert!(mac_self_blocked.contains("本地网络"));
+        let mac_retry_still_blocked = format_adb_pair_protocol_fault_message(
+            5038,
+            "192.168.13.128:40255",
+            "protocol fault",
+            Some("failed to connect to '192.168.13.128:40255': No route to host"),
+            true,
+            true,
+            true,
+        );
+        assert!(mac_retry_still_blocked.contains("已自动重启后台 ADB"));
+        assert!(mac_retry_still_blocked.contains("本地网络"));
 
         assert!(is_adb_connect_success("connected to 192.168.1.25:41235"));
         assert!(is_adb_connect_success(

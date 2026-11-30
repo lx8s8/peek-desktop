@@ -21,6 +21,7 @@ import {
   Play,
   RotateCcw,
   Search,
+  Settings,
   Sparkles,
   Terminal,
   UnfoldVertical,
@@ -41,11 +42,7 @@ import type {
   TimeRange,
 } from "../../lib/ipc/types";
 import { renderStreamLineText } from "../detail/jsonHighlight";
-import {
-  STREAM_AUTO_COLLAPSE_OPTIONS,
-  readStreamAutoCollapseLines,
-  writeStreamAutoCollapseLines,
-} from "../../lib/preferences";
+import { readStreamAutoCollapseLines } from "../../lib/preferences";
 import {
   STREAM_CHUNK_SIZE,
   StreamChunkCache,
@@ -118,9 +115,11 @@ export function ConsoleStream({
   view,
   selected,
   live,
+  autoCollapseLines: autoCollapseLinesProp,
   locateEntry,
   onLocateHandled,
   onQuickSymbolicate,
+  onOpenSettings,
   onViewChange,
   onSelect,
   onError,
@@ -131,9 +130,11 @@ export function ConsoleStream({
   view: StreamViewState;
   selected: StreamSelection | null;
   live?: boolean;
+  autoCollapseLines?: number;
   locateEntry?: { entryId: string; nonce: number } | null;
   onLocateHandled?: () => void;
   onQuickSymbolicate?: (selection: StreamSelection) => void;
+  onOpenSettings?: () => void;
   onViewChange: (update: Partial<StreamViewState>) => void;
   onSelect: (selection: StreamSelection | null) => void;
   onError: (error: string) => void;
@@ -174,9 +175,8 @@ export function ConsoleStream({
   const expandedBlocks = view.expandedBlocks ?? [];
   const compactAll = !!view.compactAll;
   const minTimestampMicros = view.minTimestampMicros ?? null;
-  const [autoCollapseLines, setAutoCollapseLines] = useState<number>(() =>
-    readStreamAutoCollapseLines(),
-  );
+  const autoCollapseLines =
+    autoCollapseLinesProp ?? readStreamAutoCollapseLines();
 
   const tzOffsetEastSeconds = useMemo(
     () => -new Date().getTimezoneOffset() * 60,
@@ -759,38 +759,6 @@ export function ConsoleStream({
             ))}
           </div>
           <div className="stream-actions">
-            {live && (
-              <label className="stream-toggle" title={t("streamAutoBodyHint")}>
-                <input
-                  type="checkbox"
-                  checked={view.autoLoadBody}
-                  onChange={(event) =>
-                    onViewChange({ autoLoadBody: event.target.checked })
-                  }
-                />
-                <span>{t("streamAutoBody")}</span>
-              </label>
-            )}
-            <select
-              className={`stream-collapse-select${autoCollapseLines > 0 ? " is-active" : ""}`}
-              aria-label={t("streamAutoCollapseLabel")}
-              title={t("streamAutoCollapseHint")}
-              value={String(autoCollapseLines)}
-              onChange={(event) => {
-                const next = Number(event.target.value);
-                setAutoCollapseLines(next);
-                writeStreamAutoCollapseLines(next);
-                onViewChange({ expandedBlocks: [] });
-              }}
-            >
-              {STREAM_AUTO_COLLAPSE_OPTIONS.map((count) => (
-                <option key={count} value={String(count)}>
-                  {count === 0
-                    ? t("streamAutoCollapseOff")
-                    : t("streamAutoCollapseOption", { count })}
-                </option>
-              ))}
-            </select>
             <Button
               size="sm"
               variant="ghost"
@@ -888,6 +856,24 @@ export function ConsoleStream({
               >
                 <Download size={12} />
                 {t("streamExport")}
+              </Button>
+            )}
+            {onOpenSettings && (
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={onOpenSettings}
+                aria-label={t("settingsSectionConsole")}
+                title={t("settingsConsoleOpenHint", {
+                  fold:
+                    autoCollapseLines > 0
+                      ? t("streamAutoCollapseOption", {
+                          count: autoCollapseLines,
+                        })
+                      : t("streamAutoCollapseOff"),
+                })}
+              >
+                <Settings size={13} />
               </Button>
             )}
           </div>

@@ -265,7 +265,7 @@ export const reviewZh = {
   autoSymbolicateHint:
     "检测到 AOT 混淆堆栈时自动调用默认插件还原并缓存，无需每次手动点击",
   quickSymbolicateHint: "一键选中该异常并立即还原混淆堆栈",
-  pluginFetchUrlTitle: "通过单个服务地址一键拉取安装（推荐）",
+  pluginFetchUrlTitle: "从服务地址导入",
   pluginFetchUrlDesc:
     "输入内网符号化服务地址（如 http://192.168.x.x:17890 或带 ?token=... 的链接），自动拉取完整插件配置并检测服务端已索引的符号构建。",
   pluginFetchUrlLabel: "符号服务地址（自动探测 /manifest）",
@@ -432,16 +432,15 @@ export const reviewZh = {
     "当前会话包含 {{count}} 条磁盘冷存历史，保存 .peek 或完整归档时将自动合并导出。",
   windowDockBtn: "停靠窗口",
   windowDockActiveHint: "已停靠：{{title}}（点击切换或管理）",
-  windowDockTitle: "停靠外部窗口（模拟器协同）",
-  windowDockSubtitle:
-    "选择已打开的模拟器或应用窗口，与抓包界面同屏联动，保留 100% 原生鼠标与键盘操作",
+  windowDockTitle: "投屏与窗口停靠",
+  windowDockSubtitle: "嵌入 Android 设备画面，或将外部窗口停靠在主窗口旁",
   windowDockSearchPlaceholder:
     "搜索窗口标题或应用名（如 Simulator、Emulator、MuMu）…",
   windowDockRefresh: "刷新列表",
-  windowDockModeSideLeft: "左侧无缝一体",
-  windowDockModeSideRight: "右侧无缝一体",
+  windowDockModeSideLeft: "停靠左侧",
+  windowDockModeSideRight: "停靠右侧",
   windowDockModeSideDesc:
-    "将模拟器 0px 紧贴于主窗口左/右侧并等高对齐（必要时自动收窄主窗并折叠会话栏腾出空间），点击接口零闪烁、弹窗零遮挡，解除停靠自动还原原位。",
+    "将所选窗口对齐到主窗口左/右侧并跟随移动，解除停靠后还原原位置。",
   windowDockPermissionTitle: "需要授予 macOS 辅助功能权限",
   windowDockPermissionDesc:
     "用于将选中的模拟器窗口自动对齐到槽位并跟随移动（不采集屏幕画面、不监听输入）。若刚升级过无证书版本，请在系统设置中移除旧项后重新勾选。",
@@ -472,18 +471,18 @@ export const reviewZh = {
   toggleSidebarHide: "隐藏会话栏 (⌘/Ctrl+B)",
   toggleSidebarShow: "显示会话栏 (⌘/Ctrl+B)",
   paletteToggleSidebar: "切换左侧会话栏显示 / 隐藏",
-  androidMirrorTab: "Android 内嵌屏幕（单窗口 · 零闪烁）",
-  windowDockExternalTab: "外部窗口 0px 贴合（iOS / 任意窗口）",
+  androidMirrorTab: "Android 内嵌屏幕",
+  windowDockExternalTab: "停靠外部窗口",
   androidMirrorDesc:
-    "通过 ADB + scrcpy 将 Android 模拟器或真机画面直接嵌入 Peek 主窗口左侧，原生鼠键/中文输入可控，点接口零闪烁、无需辅助功能权限。",
-  androidMirrorNoAdbTitle: "未检测到本机 ADB（可一键精简自动安装）",
+    "通过 ADB + scrcpy 将 Android 设备画面嵌入主窗口左侧，支持鼠标与键盘操作。",
+  androidMirrorNoAdbTitle: "未检测到本机 ADB",
   androidMirrorNoAdbDesc:
-    "无需下载完整 Platform-Tools：Peek 将仅按需拉取运行 ADB 必需的最小文件（Windows 约 4 MB / macOS 约 8 MB，跳过 fastboot 等冗余工具）与 scrcpy-server-v5.0.1。",
-  androidMirrorAutoInstallBtn: "一键自动安装精简组件",
+    "可自动下载精简 ADB（约 4–8 MB）与 scrcpy-server-v5.0.1，无需手动安装完整 SDK。",
+  androidMirrorAutoInstallBtn: "安装 ADB 组件",
   androidMirrorPreinstallServerBtn: "预装投屏组件",
-  androidMirrorInstalling: "正在自动准备精简组件…",
+  androidMirrorInstalling: "正在安装组件…",
   androidMirrorAdbSourceSystem: "系统 ADB 已就绪",
-  androidMirrorAdbSourceManaged: "Peek 内置精简 ADB 已就绪",
+  androidMirrorAdbSourceManaged: "内置 ADB 已就绪",
   androidMirrorAdbPortLabel: "ADB 端口",
   androidMirrorAdbPortPlaceholder: "自动 ({{port}})",
   androidMirrorAdbPortHint:
@@ -491,21 +490,29 @@ export const reviewZh = {
   androidMirrorAdbPortInvalid:
     "ADB 端口需为 1–65535 之间的整数（留空即恢复自动探测）",
   androidWirelessBtn: "无线连接",
-  androidWirelessBtnHint:
-    "USB 口异常或免插线时，通过扫码/配对码/IP 连接无线 ADB",
-  androidWirelessEmptyCta: "USB 口异常？试试无线 ADB 扫码连接",
+  androidWirelessBtnHint: "通过扫码、配对码或 IP:端口 连接无线 ADB",
+  androidWirelessEmptyCta: "使用无线 ADB 连接",
   androidWirelessTitle: "无线 ADB 配对与连接",
   androidWirelessTabQr: "扫码配对",
   androidWirelessTabCode: "配对码",
   androidWirelessTabConnect: "直连 IP",
   androidWirelessQrAlt: "Android 无线调试配对二维码",
   androidWirelessRefreshQr: "刷新二维码",
+  androidWirelessRestartAdb: "重启 ADB",
+  androidWirelessRestartingAdb: "重启中…",
+  androidWirelessRestartAdbHint:
+    "重启当前端口的 ADB 服务（遇到 macOS 本地网络拦截或配对异常时可点击恢复）",
+  androidWirelessRestartedNotice: "已重启 ADB 服务，请重新扫码或连接",
+  androidWirelessLocalNetworkBtn: "本地网络设置",
+  androidWirelessLocalNetworkOpenBtn: "打开本地网络设置",
+  androidWirelessLocalNetworkHint:
+    "打开 macOS「隐私与安全性 → 本地网络」，确认已允许 Peek Desktop 访问局域网",
   androidWirelessStep1: "确保手机与当前电脑连接在同一局域网 Wi-Fi",
   androidWirelessStep2: "手机打开「设置 → 开发者选项 → 无线调试」并启用",
   androidWirelessStep3:
     "点击「使用二维码配对设备」扫描左侧二维码（配对后自动连接）",
   androidWirelessAndroid11Note:
-    "扫码与配对码适用于 Android 11+ 免 USB 无线调试；若公司 Wi-Fi 禁用 mDNS 组播，请切至「配对码」或「直连 IP」。",
+    "扫码与配对码适用于 Android 11+；若局域网禁用 mDNS，请改用「配对码」或「直连 IP」。",
   androidWirelessWaitingScan: "正在监听局域网无线配对广播，请用手机扫码…",
   androidWirelessGoConnect: "去直连调试端口",
   androidWirelessCodeHint:
@@ -532,13 +539,13 @@ export const reviewZh = {
   androidWirelessQrCountdown: "有效 {{seconds}}s",
   androidWirelessStartMirrorNow: "立即内嵌投屏",
   androidWirelessBrandTouchHint:
-    "国产机型（如小米 HyperOS / OPPO / vivo）若能看到画面但无法点击，请同步开启开发者选项里的「USB 调试（安全设置）」或「禁止权限监控」。",
+    "小米 / OPPO / vivo 等机型若画面可见但无法点击，请同步开启开发者选项中的「USB 调试（安全设置）」或「禁止权限监控」。",
   androidMirrorSwitchToWireless: "转无线",
   androidMirrorSwitchToWirelessHint:
-    "将此 USB 真机切换为 TCP/IP 5555 无线连接，完成后即可安全拔掉 USB 线（需手机与电脑在同一 Wi-Fi）",
+    "将此 USB 设备切换为 TCP/IP 5555 无线连接（需在同一 Wi-Fi）",
   androidMirrorSwitchingWireless: "切换中…",
   androidMirrorFirstDownloadHint:
-    "首次启动将自动下载并校验 scrcpy-server-v5.0.1（约 0.7 MB，兼容 Android 16/17），也可点击右侧提前预装。",
+    "首次启动自动下载 scrcpy-server-v5.0.1（约 0.7 MB）。",
   androidMirrorServerCachedHint: "scrcpy-server-v5.0.1 已缓存就绪",
   androidMirrorRefresh: "刷新设备",
   androidMirrorEmpty: "未检测到在线 Android 模拟器或真机",
@@ -557,11 +564,41 @@ export const reviewZh = {
   androidMirrorHome: "主页",
   androidMirrorRecents: "多任务",
   androidMirrorRotate: "旋转屏幕",
-  androidMirrorScreenshot: "截图并复制 PNG",
+  androidMirrorScreenshot: "截图（复制 PNG 并自动保存）",
   androidMirrorScreenshotCopied: "已将当前设备画面复制为 PNG 图片",
-  androidMirrorScreenshotFailed: "截图复制失败：{{error}}",
+  androidMirrorScreenshotSavedAndCopied: "已复制 PNG 并保存至 {{file}}",
+  androidMirrorScreenshotSavedOnly: "已保存截图至 {{file}}（剪贴板复制失败）",
+  androidMirrorScreenshotOpenLocation: "打开位置",
+  androidMirrorScreenshotFailed: "截图失败：{{error}}",
+  settingsBtn: "设置",
+  settingsTitle: "应用设置",
+  settingsSectionGeneral: "常规",
+  settingsSectionConsole: "控制台",
+  settingsSectionAndroid: "Android 与 ADB",
+  settingsLanguageHint: "切换界面显示语言",
+  settingsThemeHint: "选择浅色或深色界面外观",
+  settingsThemeLight: "浅色",
+  settingsThemeDark: "深色",
+  settingsAutoUpdateHint: "应用启动时后台检查新版本",
+  settingsCollapseSidebarLabel: "投屏或停靠窗口时自动收起会话栏",
+  settingsCollapseSidebarHint: "为右侧抓包列表和详情留出更多横向空间",
+  settingsConsoleOpenHint: "控制台设置（当前长 JSON 折叠：{{fold}}）",
+  settingsScreenshotAutoSaveLabel: "截图时自动保存 PNG 到本地目录",
+  settingsScreenshotAutoSaveHint:
+    "保留复制 PNG 到剪贴板的同时，自动将截图写入下方目录",
+  settingsScreenshotDirLabel: "截图保存目录",
+  settingsScreenshotDirHint:
+    "留空默认保存到系统「下载 (Downloads)」目录（macOS 与 Windows 一致）",
+  settingsScreenshotDirDefaultPlaceholder: "系统下载目录 (Downloads)",
+  settingsScreenshotDirPickTitle: "选择 Android 截图保存目录",
+  settingsChooseDir: "选择目录…",
+  settingsResetDefaultDir: "恢复默认下载目录",
+  settingsOpenDir: "打开目录",
+  settingsAdbPortAutoPlaceholder: "自动探测",
+  settingsAdbPortResetAuto: "恢复自动",
+  paletteOpenSettings: "打开应用设置",
   androidMirrorUnsupportedDecoder:
-    "当前系统 WebView 不支持 WebCodecs H.264 硬件解码，请改用右侧「外部窗口 0px 贴合」模式。",
+    "当前系统 WebView 不支持 WebCodecs H.264 解码，请改用「停靠外部窗口」。",
   androidMirrorConnecting: "正在等待设备首帧画面…",
   androidMirrorDisconnected: "投屏连接已断开，可点击重连或关闭",
   androidMirrorReconnect: "重新连接",
@@ -845,7 +882,7 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   autoSymbolicateHint:
     "Automatically symbolicate AOT obfuscated stacks when viewing an exception",
   quickSymbolicateHint: "Select this exception and symbolicate immediately",
-  pluginFetchUrlTitle: "Install from a single service URL (Recommended)",
+  pluginFetchUrlTitle: "Import from service URL",
   pluginFetchUrlDesc:
     "Enter your symbolication server URL (e.g. http://192.168.x.x:17890 or URL with ?token=...) to auto-fetch the full manifest and verify available builds.",
   pluginFetchUrlLabel: "Service URL (auto-probes /manifest)",
@@ -1019,16 +1056,16 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
     "This session has {{count}} spilled entries on disk; saving .peek or archive will merge them automatically.",
   windowDockBtn: "Dock Window",
   windowDockActiveHint: "Docked: {{title}} (click to switch or manage)",
-  windowDockTitle: "Dock External Window (Simulator Companion)",
+  windowDockTitle: "Device Screen & Window Dock",
   windowDockSubtitle:
-    "Attach an open simulator or app window alongside traffic inspection with native mouse & keyboard control",
+    "Embed an Android device screen or dock an external window beside Peek",
   windowDockSearchPlaceholder:
     "Filter by window title or app (e.g. Simulator, Emulator, MuMu)…",
   windowDockRefresh: "Refresh",
-  windowDockModeSideLeft: "Seamless Left",
-  windowDockModeSideRight: "Seamless Right",
+  windowDockModeSideLeft: "Dock Left",
+  windowDockModeSideRight: "Dock Right",
   windowDockModeSideDesc:
-    "Snaps the chosen window flush (0 px) beside Peek at matching height—automatically makes room and collapses the sidebar if needed, with zero flicker and zero dialog overlap.",
+    "Aligns the selected window beside Peek and restores its original position when undocked.",
   windowDockPermissionTitle: "macOS Accessibility permission required",
   windowDockPermissionDesc:
     "Needed only to move and align the chosen window with Peek (no screen capture or keystroke logging). After updating an unsigned build, re-enable Peek Desktop in Accessibility.",
@@ -1061,19 +1098,18 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   toggleSidebarHide: "Hide sessions sidebar (⌘/Ctrl+B)",
   toggleSidebarShow: "Show sessions sidebar (⌘/Ctrl+B)",
   paletteToggleSidebar: "Toggle sessions sidebar visibility",
-  androidMirrorTab: "Android Embedded Screen (Single Window)",
-  windowDockExternalTab: "External Window 0px Snap (iOS / Any)",
+  androidMirrorTab: "Android Screen",
+  windowDockExternalTab: "External Window",
   androidMirrorDesc:
-    "Streams your Android emulator or USB device directly inside Peek via ADB + scrcpy—native mouse, scroll, keyboard & IME paste with zero flicker and no Accessibility permission.",
-  androidMirrorNoAdbTitle:
-    "ADB not found (one-click minimal install available)",
+    "Streams an Android emulator or device into Peek via ADB + scrcpy with mouse and keyboard control.",
+  androidMirrorNoAdbTitle: "ADB not found",
   androidMirrorNoAdbDesc:
-    "No full Platform-Tools needed: Peek fetches only the minimal ADB files (Windows ~4 MB / macOS ~8 MB, skipping fastboot/sqlite3) plus verified scrcpy-server-v5.0.1.",
-  androidMirrorAutoInstallBtn: "Auto-install minimal components",
+    "Automatically downloads minimal ADB (~4–8 MB) and scrcpy-server-v5.0.1 without installing the full SDK.",
+  androidMirrorAutoInstallBtn: "Install ADB components",
   androidMirrorPreinstallServerBtn: "Pre-download server",
-  androidMirrorInstalling: "Installing minimal components…",
+  androidMirrorInstalling: "Installing components…",
   androidMirrorAdbSourceSystem: "System ADB ready",
-  androidMirrorAdbSourceManaged: "Managed minimal ADB ready",
+  androidMirrorAdbSourceManaged: "Built-in ADB ready",
   androidMirrorAdbPortLabel: "ADB Port",
   androidMirrorAdbPortPlaceholder: "Auto ({{port}})",
   androidMirrorAdbPortHint:
@@ -1082,14 +1118,24 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
     "ADB port must be an integer between 1 and 65535 (leave blank for auto-detect)",
   androidWirelessBtn: "Wireless",
   androidWirelessBtnHint:
-    "Connect over Wi-Fi via QR code, pairing code, or IP:port without a USB cable",
-  androidWirelessEmptyCta: "Broken USB port? Connect via Wireless ADB QR",
+    "Connect wireless ADB via QR code, pairing code, or IP:port",
+  androidWirelessEmptyCta: "Connect via Wireless ADB",
   androidWirelessTitle: "Wireless ADB Pairing & Connect",
   androidWirelessTabQr: "QR Code",
   androidWirelessTabCode: "Pair Code",
   androidWirelessTabConnect: "Direct IP",
   androidWirelessQrAlt: "Android Wireless Debugging QR code",
   androidWirelessRefreshQr: "Refresh QR",
+  androidWirelessRestartAdb: "Restart ADB",
+  androidWirelessRestartingAdb: "Restarting…",
+  androidWirelessRestartAdbHint:
+    "Restart the ADB server on the current port (helpful if macOS Local Network privacy blocked an existing daemon)",
+  androidWirelessRestartedNotice:
+    "ADB server restarted. Try scanning or connecting again.",
+  androidWirelessLocalNetworkBtn: "Local Network",
+  androidWirelessLocalNetworkOpenBtn: "Open Local Network Settings",
+  androidWirelessLocalNetworkHint:
+    "Open macOS Privacy & Security → Local Network to verify Peek Desktop is allowed",
   androidWirelessStep1:
     "Connect your phone and this computer to the same Wi-Fi network",
   androidWirelessStep2:
@@ -1097,7 +1143,7 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   androidWirelessStep3:
     "Tap “Pair device with QR code” and scan the QR on the left",
   androidWirelessAndroid11Note:
-    "QR and pairing code work on Android 11+ without USB. If mDNS multicast is blocked on your Wi-Fi, use Pair Code or Direct IP.",
+    "QR and pairing code require Android 11+. If mDNS is blocked on your network, use Pair Code or Direct IP.",
   androidWirelessWaitingScan:
     "Listening for wireless pairing broadcast on LAN…",
   androidWirelessGoConnect: "Enter debug port",
@@ -1128,10 +1174,10 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
     "On MIUI/HyperOS, ColorOS, or OriginOS, if video appears but touch is ignored, also enable “USB debugging (Security settings)” in Developer options.",
   androidMirrorSwitchToWireless: "To Wi-Fi",
   androidMirrorSwitchToWirelessHint:
-    "Switch this USB device to TCP/IP 5555 wireless ADB so you can unplug the cable (same Wi-Fi required)",
+    "Switch this USB device to TCP/IP 5555 wireless ADB (same Wi-Fi required)",
   androidMirrorSwitchingWireless: "Switching…",
   androidMirrorFirstDownloadHint:
-    "First launch downloads verified scrcpy-server-v5.0.1 (~0.7 MB, supports Android 16/17), or pre-download now.",
+    "Downloads scrcpy-server-v5.0.1 (~0.7 MB) on first launch.",
   androidMirrorServerCachedHint: "scrcpy-server-v5.0.1 cached & verified",
   androidMirrorRefresh: "Refresh devices",
   androidMirrorEmpty: "No Android emulators or devices detected",
@@ -1150,11 +1196,44 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   androidMirrorHome: "Home",
   androidMirrorRecents: "Recents",
   androidMirrorRotate: "Rotate screen",
-  androidMirrorScreenshot: "Copy PNG screenshot",
+  androidMirrorScreenshot: "Screenshot (copy PNG & save)",
   androidMirrorScreenshotCopied: "Copied current screen frame as PNG",
-  androidMirrorScreenshotFailed: "Failed to copy screenshot: {{error}}",
+  androidMirrorScreenshotSavedAndCopied: "Copied PNG and saved to {{file}}",
+  androidMirrorScreenshotSavedOnly:
+    "Saved screenshot to {{file}} (clipboard copy failed)",
+  androidMirrorScreenshotOpenLocation: "Reveal file",
+  androidMirrorScreenshotFailed: "Screenshot failed: {{error}}",
+  settingsBtn: "Settings",
+  settingsTitle: "Settings",
+  settingsSectionGeneral: "General",
+  settingsSectionConsole: "Console",
+  settingsSectionAndroid: "Android & ADB",
+  settingsLanguageHint: "Switch application display language",
+  settingsThemeHint: "Choose light or dark interface appearance",
+  settingsThemeLight: "Light",
+  settingsThemeDark: "Dark",
+  settingsAutoUpdateHint: "Check for new releases in the background on startup",
+  settingsCollapseSidebarLabel:
+    "Auto-collapse sidebar when mirroring or docking",
+  settingsCollapseSidebarHint:
+    "Leaves more horizontal room for traffic inspection and details",
+  settingsConsoleOpenHint: "Console settings (long JSON fold: {{fold}})",
+  settingsScreenshotAutoSaveLabel: "Auto-save PNG screenshots to local folder",
+  settingsScreenshotAutoSaveHint:
+    "Saves a PNG file to the folder below while keeping clipboard copy",
+  settingsScreenshotDirLabel: "Screenshot directory",
+  settingsScreenshotDirHint:
+    "Defaults to the system Downloads folder on both macOS and Windows",
+  settingsScreenshotDirDefaultPlaceholder: "System Downloads folder",
+  settingsScreenshotDirPickTitle: "Choose Android screenshot directory",
+  settingsChooseDir: "Choose folder…",
+  settingsResetDefaultDir: "Reset to Downloads",
+  settingsOpenDir: "Open folder",
+  settingsAdbPortAutoPlaceholder: "Auto-detect",
+  settingsAdbPortResetAuto: "Reset to auto",
+  paletteOpenSettings: "Open Settings",
   androidMirrorUnsupportedDecoder:
-    "This WebView does not support WebCodecs H.264 decoding. Use the External Window 0px Snap tab instead.",
+    "This WebView does not support WebCodecs H.264 decoding. Use the External Window tab instead.",
   androidMirrorConnecting: "Waiting for first video frame…",
   androidMirrorDisconnected: "Mirror stream disconnected",
   androidMirrorReconnect: "Reconnect",
