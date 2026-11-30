@@ -1,6 +1,6 @@
 [package]
 name = "peek-desktop"
-version = "0.5.3"
+version = "0.5.4"
 description = "A desktop network inspector compatible with Peek"
 authors = ["kasen"]
 license = "MIT"
