@@ -4,6 +4,12 @@
 //! 3. 建立 `adb forward` 隧道连接视频流与控制流，并通过仅监听 `127.0.0.1` 的一次性 Token 鉴权 WebSocket
 //!    将 H.264 视频帧、动态分辨率元信息与 scrcpy 二进制鼠键触控报文低延迟桥接至前端 `<canvas>`（WebCodecs 硬解）。
 
+mod wireless;
+
+pub use wireless::{
+    WirelessActionResult, WirelessMdnsDevice, WirelessQrProgress, WirelessQrSession,
+};
+
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -56,6 +62,7 @@ const ADB_ZIP_URL_DARWIN: &str =
     "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip";
 const ADB_ZIP_URL_LINUX: &str =
     "https://dl.google.com/android/repository/platform-tools-latest-linux.zip";
+const DEFAULT_ADB_PORT: u16 = 5037;
 
 /// 发现到的 Android ADB 设备 / 模拟器信息。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -67,7 +74,9 @@ pub struct AndroidDeviceInfo {
     pub product: String,
     pub display_name: String,
     pub is_emulator: bool,
+    pub is_wireless: bool,
     pub ready: bool,
+    pub adb_port: u16,
 }
 
 /// 本机 Android 投屏环境检测快照。
@@ -77,6 +86,7 @@ pub struct AndroidMirrorEnvironment {
     pub adb_available: bool,
     pub adb_path: Option<String>,
     pub adb_managed: bool,
+    pub adb_port: u16,
     pub server_ready: bool,
     pub devices: Vec<AndroidDeviceInfo>,
 }
@@ -101,11 +111,13 @@ pub struct AndroidMirrorSession {
     pub ws_url: String,
     pub width: u32,
     pub height: u32,
+    pub adb_port: u16,
 }
 
 struct RunningMirror {
     session: AndroidMirrorSession,
     adb_path: PathBuf,
+    adb_port: u16,
     forward_port: u16,
     shutdown_tx: watch::Sender<bool>,
     server_child: Arc<Mutex<Option<StdChild>>>,
@@ -116,18 +128,19 @@ struct RunningMirror {
 pub struct AndroidMirrorManager {
     active: Mutex<Option<RunningMirror>>,
     setup_lock: AsyncMutex<()>,
+    active_qr: Arc<Mutex<Option<wireless::ActiveQrPairing>>>,
 }
 
 /// 为 Windows 子进程附加 `CREATE_NO_WINDOW`，防止执行 adb 命令时闪烁黑色终端窗。
 #[cfg(target_os = "windows")]
-fn configure_no_window_std(cmd: &mut StdCommand) {
+pub(super) fn configure_no_window_std(cmd: &mut StdCommand) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(target_os = "windows"))]
-fn configure_no_window_std(_cmd: &mut StdCommand) {}
+pub(super) fn configure_no_window_std(_cmd: &mut StdCommand) {}
 
 fn managed_adb_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app
@@ -255,8 +268,19 @@ pub fn find_adb_binary() -> Option<PathBuf> {
     fallbacks.into_iter().find(|p| p.is_file())
 }
 
-/// 解析 `adb devices -l` 标准输出，识别设备序列号、型号、在线状态与是否属于模拟器。
-pub fn parse_adb_devices_output(output: &str) -> Vec<AndroidDeviceInfo> {
+/// 根据设备序列号判断其是否属于无线 ADB 连接（排除本机模拟器）。
+pub fn is_wireless_serial(serial: &str) -> bool {
+    if serial.starts_with("emulator-")
+        || serial.starts_with("127.0.0.1:")
+        || serial.starts_with("localhost:")
+    {
+        return false;
+    }
+    serial.contains("._adb-tls-connect._tcp") || serial.contains(':')
+}
+
+/// 解析 `adb devices -l` 标准输出，识别设备序列号、型号、在线状态、模拟器标记及所属 ADB 端口。
+pub fn parse_adb_devices_output(output: &str, adb_port: u16) -> Vec<AndroidDeviceInfo> {
     let mut devices = Vec::new();
     for raw_line in output.lines() {
         let line = raw_line.trim();
@@ -291,6 +315,7 @@ pub fn parse_adb_devices_output(output: &str) -> Vec<AndroidDeviceInfo> {
             || serial.starts_with("localhost:")
             || product.to_ascii_lowercase().contains("sdk")
             || device_code.to_ascii_lowercase().contains("emu");
+        let is_wireless = !is_emulator && is_wireless_serial(serial);
         let display_name = if !model.is_empty() {
             model.clone()
         } else if !device_code.is_empty() {
@@ -305,7 +330,9 @@ pub fn parse_adb_devices_output(output: &str) -> Vec<AndroidDeviceInfo> {
             product,
             display_name,
             is_emulator,
+            is_wireless,
             ready: state == "device",
+            adb_port,
         });
     }
     devices.sort_by(|a, b| {
@@ -316,6 +343,202 @@ pub fn parse_adb_devices_output(output: &str) -> Vec<AndroidDeviceInfo> {
             .then_with(|| a.serial.cmp(&b.serial))
     });
     devices
+}
+
+/// 从 `tcp:5038` / `tcp:localhost:5038` / `tcp:127.0.0.1:5038` 格式的 `ADB_SERVER_SOCKET` 提取端口。
+fn parse_adb_socket_port(raw: &str) -> Option<u16> {
+    let rest = raw.trim().strip_prefix("tcp:")?;
+    let port_part = rest.rsplit(':').next()?;
+    port_part.parse::<u16>().ok().filter(|&p| p > 0)
+}
+
+/// 从 Shell 配置文件文本中提取未注释的 `ANDROID_ADB_SERVER_PORT` 或 `ADB_SERVER_SOCKET` 端口配置（兼容 macOS GUI 不加载 ~/.zshrc）。
+pub fn parse_adb_port_from_shell_text(content: &str) -> Option<u16> {
+    let mut found = None;
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        // 去掉行尾注释
+        let active = trimmed.split('#').next().unwrap_or("").trim();
+        let rest = active
+            .strip_prefix("export")
+            .map(str::trim_start)
+            .unwrap_or(active);
+        if let Some(val) = rest.strip_prefix("ANDROID_ADB_SERVER_PORT=") {
+            let cleaned = val
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c| c == '"' || c == '\'' || c == ';');
+            if let Ok(port) = cleaned.parse::<u16>()
+                && port > 0
+            {
+                found = Some(port);
+            }
+        } else if let Some(val) = rest.strip_prefix("ADB_SERVER_SOCKET=") {
+            let cleaned = val
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c| c == '"' || c == '\'' || c == ';');
+            if let Some(port) = parse_adb_socket_port(cleaned) {
+                found = Some(port);
+            }
+        }
+    }
+    found
+}
+
+/// 从 `ps` 命令输出中提取正在运行的 `adb` 服务端端口（如 `adb -L tcp:5038 fork-server`）。
+pub fn parse_adb_ports_from_ps_output(output: &str) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if !trimmed.contains("adb") || !trimmed.contains("fork-server") {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        for (idx, tok) in tokens.iter().enumerate() {
+            if let Some(port) = parse_adb_socket_port(tok) {
+                if !ports.contains(&port) {
+                    ports.push(port);
+                }
+            } else if *tok == "-P"
+                && let Some(next) = tokens.get(idx + 1)
+                && let Ok(port) = next.parse::<u16>()
+                && port > 0
+                && !ports.contains(&port)
+            {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
+fn read_shell_configured_adb_port() -> Option<u16> {
+    if cfg!(target_os = "windows") {
+        return None;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let mut found = None;
+    for file in [
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+        ".profile",
+        ".bash_profile",
+        ".bashrc",
+    ] {
+        let path = home.join(file);
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Some(port) = parse_adb_port_from_shell_text(&text)
+        {
+            found = Some(port);
+        }
+    }
+    found
+}
+
+fn detect_running_adb_ports() -> Vec<u16> {
+    if cfg!(target_os = "windows") {
+        return Vec::new();
+    }
+    let mut cmd = StdCommand::new("ps");
+    cmd.args(["-eo", "args="])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            parse_adb_ports_from_ps_output(&String::from_utf8_lossy(&out.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn is_loopback_port_listening(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(40)).is_ok()
+}
+
+/// 按优先级汇总本机所有候选 ADB Server 端口：
+/// 用户显式指定 → 进程环境变量 → Shell 配置文件（~/.zshrc 等）→ 当前运行中的 adb 进程 → 默认 5037。
+pub fn discover_candidate_adb_ports(custom_port: Option<u16>) -> (u16, Vec<u16>) {
+    if let Some(p) = custom_port.filter(|&p| p > 0) {
+        return (p, vec![p]);
+    }
+    let mut ports = Vec::new();
+    let mut push_unique = |p: u16| {
+        if p > 0 && !ports.contains(&p) {
+            ports.push(p);
+        }
+    };
+
+    if let Ok(socket_val) = std::env::var("ADB_SERVER_SOCKET")
+        && let Some(p) = parse_adb_socket_port(&socket_val)
+    {
+        push_unique(p);
+    }
+    if let Ok(env_val) = std::env::var("ANDROID_ADB_SERVER_PORT")
+        && let Ok(p) = env_val.trim().parse::<u16>()
+    {
+        push_unique(p);
+    }
+    if let Some(shell_port) = read_shell_configured_adb_port() {
+        push_unique(shell_port);
+    }
+    for running_port in detect_running_adb_ports() {
+        push_unique(running_port);
+    }
+    push_unique(DEFAULT_ADB_PORT);
+
+    let primary = ports[0];
+    (primary, ports)
+}
+
+/// 合并多端口扫描到的设备列表：按 serial 去重（若某端口上处于 ready 则优先保留），并保持稳定排序。
+pub fn merge_adb_devices(lists: Vec<Vec<AndroidDeviceInfo>>) -> Vec<AndroidDeviceInfo> {
+    let mut merged: Vec<AndroidDeviceInfo> = Vec::new();
+    for group in lists {
+        for dev in group {
+            if let Some(existing) = merged.iter_mut().find(|item| item.serial == dev.serial) {
+                if !existing.ready && dev.ready {
+                    *existing = dev;
+                }
+            } else {
+                merged.push(dev);
+            }
+        }
+    }
+    merged.sort_by(|a, b| {
+        b.ready
+            .cmp(&a.ready)
+            .then_with(|| b.is_emulator.cmp(&a.is_emulator))
+            .then_with(|| a.display_name.cmp(&b.display_name))
+            .then_with(|| a.serial.cmp(&b.serial))
+    });
+    merged
+}
+
+pub(super) fn query_adb_devices_on_port(adb: &Path, port: u16) -> Vec<AndroidDeviceInfo> {
+    let port_str = port.to_string();
+    let mut cmd = StdCommand::new(adb);
+    cmd.args(["-P", &port_str, "devices", "-l"])
+        .env_remove("ADB_SERVER_SOCKET")
+        .env("ANDROID_ADB_SERVER_PORT", &port_str)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_no_window_std(&mut cmd);
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            parse_adb_devices_output(&String::from_utf8_lossy(&out.stdout), port)
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -526,7 +749,7 @@ fn extract_required_adb_from_full_zip(
 
 /// 优先通过 HTTP Range 从 Google 官方包中仅按需下载运行 ADB 必需的 1 个（macOS/Linux）或 3 个（Windows）文件；
 /// 若网络代理不支持 HTTP 206 Range 则自动回退整包下载并同样仅释放最小文件集。
-async fn ensure_adb_installed<F>(app: &AppHandle, mut emit: F) -> Result<PathBuf, String>
+pub(super) async fn ensure_adb_installed<F>(app: &AppHandle, mut emit: F) -> Result<PathBuf, String>
 where
     F: FnMut(AndroidMirrorSetupProgress),
 {
@@ -793,9 +1016,17 @@ async fn ensure_scrcpy_server(app: &AppHandle) -> Result<PathBuf, String> {
     ensure_scrcpy_server_with_progress(app, |_| {}).await
 }
 
-fn run_adb_blocking(adb: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
+pub(super) fn run_adb_blocking(
+    adb: &Path,
+    adb_port: u16,
+    args: &[String],
+    timeout: Duration,
+) -> Result<String, String> {
+    let port_str = adb_port.to_string();
     let mut cmd = StdCommand::new(adb);
     cmd.args(args)
+        .env_remove("ADB_SERVER_SOCKET")
+        .env("ANDROID_ADB_SERVER_PORT", &port_str)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -832,11 +1063,19 @@ fn run_adb_blocking(adb: &Path, args: &[String], timeout: Duration) -> Result<St
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-async fn run_adb_checked(adb: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn run_adb_checked(
+    adb: &Path,
+    adb_port: u16,
+    args: &[&str],
+) -> Result<String, String> {
     let adb_owned = adb.to_path_buf();
-    let args_owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let port_str = adb_port.to_string();
+    let mut args_owned: Vec<String> = Vec::with_capacity(args.len() + 2);
+    args_owned.push("-P".into());
+    args_owned.push(port_str);
+    args_owned.extend(args.iter().map(|s| (*s).to_string()));
     tokio::task::spawn_blocking(move || {
-        run_adb_blocking(&adb_owned, &args_owned, Duration::from_secs(12))
+        run_adb_blocking(&adb_owned, adb_port, &args_owned, Duration::from_secs(12))
     })
     .await
     .map_err(|e| format!("执行 adb 任务中断: {e}"))?
@@ -964,6 +1203,7 @@ async fn teardown_running(running: RunningMirror) {
     let forward_spec = format!("tcp:{}", running.forward_port);
     let _ = run_adb_checked(
         &running.adb_path,
+        running.adb_port,
         &[
             "-s",
             &running.session.serial,
@@ -978,6 +1218,7 @@ async fn teardown_running(running: RunningMirror) {
 async fn cleanup_start_failure(
     server_child: &Arc<Mutex<Option<StdChild>>>,
     adb_path: &Path,
+    adb_port: u16,
     serial: &str,
     forward_port: u16,
 ) {
@@ -985,6 +1226,7 @@ async fn cleanup_start_failure(
     let _ = tokio::task::spawn_blocking(move || kill_std_child(&holder)).await;
     let _ = run_adb_checked(
         adb_path,
+        adb_port,
         &[
             "-s",
             serial,
@@ -997,8 +1239,13 @@ async fn cleanup_start_failure(
 }
 
 impl AndroidMirrorManager {
-    /// 检测本机系统与内置托管的 ADB 及 scrcpy-server 状态，并枚举在线 Android 设备。
-    pub fn list_devices(&self, app: &AppHandle) -> AndroidMirrorEnvironment {
+    /// 检测本机系统与内置托管的 ADB 及 scrcpy-server 状态，并跨活跃端口聚合枚举在线 Android 设备。
+    pub fn list_devices(
+        &self,
+        app: &AppHandle,
+        custom_port: Option<u16>,
+    ) -> AndroidMirrorEnvironment {
+        let (primary_port, candidate_ports) = discover_candidate_adb_ports(custom_port);
         let resolved_adb = resolve_adb_binary(Some(app));
         let server_ready = server_cache_path(app)
             .map(|p| is_valid_cached_server(&p))
@@ -1008,29 +1255,40 @@ impl AndroidMirrorManager {
                 adb_available: false,
                 adb_path: None,
                 adb_managed: false,
+                adb_port: primary_port,
                 server_ready,
                 devices: Vec::new(),
             };
         };
 
-        let mut cmd = StdCommand::new(&adb);
-        cmd.args(["devices", "-l"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        configure_no_window_std(&mut cmd);
-
-        let devices = match cmd.output() {
-            Ok(out) if out.status.success() => {
-                parse_adb_devices_output(&String::from_utf8_lossy(&out.stdout))
+        // 首选端口允许按需唤醒 daemon；其余候选端口仅在确有服务监听时查询，避免误起多余 adb 进程
+        let mut device_groups: Vec<Vec<AndroidDeviceInfo>> = Vec::new();
+        let mut active_port: Option<u16> = None;
+        for (idx, port) in candidate_ports.into_iter().enumerate() {
+            if idx > 0 && !is_loopback_port_listening(port) {
+                continue;
             }
-            _ => Vec::new(),
-        };
+            let found = query_adb_devices_on_port(&adb, port);
+            if !found.is_empty() && active_port.is_none() {
+                active_port = Some(port);
+            }
+            if !found.is_empty() {
+                device_groups.push(found);
+            }
+        }
+        let devices = merge_adb_devices(device_groups);
+        let resolved_port = devices
+            .iter()
+            .find(|d| d.ready)
+            .map(|d| d.adb_port)
+            .or(active_port)
+            .unwrap_or(primary_port);
 
         AndroidMirrorEnvironment {
             adb_available: true,
             adb_path: Some(adb.to_string_lossy().into_owned()),
             adb_managed,
+            adb_port: resolved_port,
             server_ready,
             devices,
         }
@@ -1040,6 +1298,7 @@ impl AndroidMirrorManager {
     pub async fn prepare_environment<F>(
         &self,
         app: &AppHandle,
+        custom_port: Option<u16>,
         mut on_progress: F,
     ) -> Result<AndroidMirrorEnvironment, String>
     where
@@ -1060,19 +1319,20 @@ impl AndroidMirrorManager {
             total_bytes: Some(1),
             detail: "组件已全部就绪，正在扫描设备…".into(),
         });
-        Ok(self.list_devices(app))
+        Ok(self.list_devices(app, custom_port))
     }
 
-    /// 启动指定 Android 设备的单窗口内嵌投屏会话（若组件缺失会自动按需安装）。
+    /// 启动指定 Android 设备的单窗口内嵌投屏会话（若组件缺失会自动按需安装，并精确透传设备所属 ADB 端口）。
     pub async fn start(
         &self,
         app: &AppHandle,
         serial: String,
+        adb_port: Option<u16>,
         max_size: u32,
         max_fps: u32,
         bit_rate: u32,
     ) -> Result<AndroidMirrorSession, String> {
-        let serial = serial.trim().to_string();
+        let mut serial = serial.trim().to_string();
         if serial.is_empty() {
             return Err("设备序列号不能为空".into());
         }
@@ -1080,6 +1340,26 @@ impl AndroidMirrorManager {
             Some((path, _)) => path,
             None => ensure_adb_installed(app, |_| {}).await?,
         };
+        let resolved_port = match adb_port.filter(|&p| p > 0) {
+            Some(p) => p,
+            None => {
+                let env = self.list_devices(app, None);
+                env.devices
+                    .iter()
+                    .find(|d| d.serial == serial)
+                    .map(|d| d.adb_port)
+                    .unwrap_or(env.adb_port)
+            }
+        };
+        // 若无线设备因重新开关无线调试导致端口变化或休眠断开，启动/重连前自动尝试探测新端口恢复
+        if is_wireless_serial(&serial)
+            && let Some(recovered) = self
+                .recover_wireless_serial(app, &adb_path, resolved_port, &serial)
+                .await
+        {
+            serial = recovered;
+        }
+        let port_str = resolved_port.to_string();
 
         // 先停止旧的投屏会话
         let old = self.active.lock().ok().and_then(|mut g| g.take());
@@ -1091,6 +1371,7 @@ impl AndroidMirrorManager {
         let server_local_str = server_local.to_string_lossy().to_string();
         run_adb_checked(
             &adb_path,
+            resolved_port,
             &["-s", &serial, "push", &server_local_str, SCRCPY_REMOTE_PATH],
         )
         .await?;
@@ -1100,6 +1381,7 @@ impl AndroidMirrorManager {
         let abstract_socket = format!("localabstract:scrcpy_{scid_hex}");
         let forward_out = run_adb_checked(
             &adb_path,
+            resolved_port,
             &["-s", &serial, "forward", "tcp:0", &abstract_socket],
         )
         .await?;
@@ -1120,7 +1402,9 @@ impl AndroidMirrorManager {
 
         let mut server_cmd = StdCommand::new(&adb_path);
         server_cmd
-            .args(["-s", &serial, "shell", &remote_cmd])
+            .args(["-P", &port_str, "-s", &serial, "shell", &remote_cmd])
+            .env_remove("ADB_SERVER_SOCKET")
+            .env("ANDROID_ADB_SERVER_PORT", &port_str)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -1155,7 +1439,14 @@ impl AndroidMirrorManager {
         let mut video_stream = match connect_scrcpy_video(forward_port).await {
             Ok(s) => s,
             Err(err) => {
-                cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+                cleanup_start_failure(
+                    &server_child,
+                    &adb_path,
+                    resolved_port,
+                    &serial,
+                    forward_port,
+                )
+                .await;
                 let extra = last_server_error_summary(&server_logs);
                 return Err(if extra.is_empty() {
                     err
@@ -1168,7 +1459,14 @@ impl AndroidMirrorManager {
         let control_stream = match TcpStream::connect(("127.0.0.1", forward_port)).await {
             Ok(s) => s,
             Err(e) => {
-                cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+                cleanup_start_failure(
+                    &server_child,
+                    &adb_path,
+                    resolved_port,
+                    &serial,
+                    forward_port,
+                )
+                .await;
                 return Err(format!("连接 scrcpy 控制通道失败: {e}"));
             }
         };
@@ -1177,7 +1475,14 @@ impl AndroidMirrorManager {
         // 读取 scrcpy v5.x 视频握手头：64B 设备名 + 4B codec_id + 首个 12B SessionMeta 分辨率包
         let mut dev_name_buf = [0u8; 64];
         if let Err(e) = video_stream.read_exact(&mut dev_name_buf).await {
-            cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+            cleanup_start_failure(
+                &server_child,
+                &adb_path,
+                resolved_port,
+                &serial,
+                forward_port,
+            )
+            .await;
             return Err(format!("读取 scrcpy 设备元信息失败: {e}"));
         }
         let nul_pos = dev_name_buf
@@ -1190,12 +1495,26 @@ impl AndroidMirrorManager {
 
         let mut codec_buf = [0u8; 4];
         if let Err(e) = video_stream.read_exact(&mut codec_buf).await {
-            cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+            cleanup_start_failure(
+                &server_child,
+                &adb_path,
+                resolved_port,
+                &serial,
+                forward_port,
+            )
+            .await;
             return Err(format!("读取 scrcpy 视频编码 ID 失败: {e}"));
         }
         let codec_id = u32::from_be_bytes(codec_buf);
         if codec_id != CODEC_ID_H264 {
-            cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+            cleanup_start_failure(
+                &server_child,
+                &adb_path,
+                resolved_port,
+                &serial,
+                forward_port,
+            )
+            .await;
             return Err(format!(
                 "设备返回了不支持的视频编码 (codec=0x{codec_id:08x})"
             ));
@@ -1209,7 +1528,14 @@ impl AndroidMirrorManager {
         while initial_width == 0 || initial_height == 0 {
             let remaining = meta_deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+                cleanup_start_failure(
+                    &server_child,
+                    &adb_path,
+                    resolved_port,
+                    &serial,
+                    forward_port,
+                )
+                .await;
                 let extra = last_server_error_summary(&server_logs);
                 return Err(if extra.is_empty() {
                     "等待设备返回屏幕分辨率超时".into()
@@ -1233,21 +1559,40 @@ impl AndroidMirrorManager {
                         let packet_size =
                             u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
                         if packet_size == 0 || packet_size > MAX_VIDEO_PACKET_BYTES {
-                            cleanup_start_failure(&server_child, &adb_path, &serial, forward_port)
-                                .await;
+                            cleanup_start_failure(
+                                &server_child,
+                                &adb_path,
+                                resolved_port,
+                                &serial,
+                                forward_port,
+                            )
+                            .await;
                             return Err("读取 scrcpy 视频包长度异常".into());
                         }
                         let mut payload = vec![0u8; packet_size];
                         if let Err(e) = video_stream.read_exact(&mut payload).await {
-                            cleanup_start_failure(&server_child, &adb_path, &serial, forward_port)
-                                .await;
+                            cleanup_start_failure(
+                                &server_child,
+                                &adb_path,
+                                resolved_port,
+                                &serial,
+                                forward_port,
+                            )
+                            .await;
                             return Err(format!("读取 scrcpy 首帧失败: {e}"));
                         }
                         initial_frames.push((pts_flags, payload));
                     }
                 }
                 _ => {
-                    cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+                    cleanup_start_failure(
+                        &server_child,
+                        &adb_path,
+                        resolved_port,
+                        &serial,
+                        forward_port,
+                    )
+                    .await;
                     let extra = last_server_error_summary(&server_logs);
                     return Err(if extra.is_empty() {
                         "读取 scrcpy 视频分辨率元信息失败".into()
@@ -1492,10 +1837,12 @@ impl AndroidMirrorManager {
             ws_url,
             width: initial_width,
             height: initial_height,
+            adb_port: resolved_port,
         };
         let running = RunningMirror {
             session: session.clone(),
             adb_path,
+            adb_port: resolved_port,
             forward_port,
             shutdown_tx,
             server_child,
@@ -1516,18 +1863,30 @@ impl AndroidMirrorManager {
 
     /// 应用退出前同步触发清理。
     pub fn cleanup_on_exit(&self) {
+        self.stop_wireless_qr_pairing();
         let running = self.active.lock().ok().and_then(|mut g| g.take());
         if let Some(r) = running {
             let _ = r.shutdown_tx.send(true);
             kill_std_child(&r.server_child);
             let adb = r.adb_path;
             let serial = r.session.serial;
+            let adb_port_str = r.adb_port.to_string();
             let port = format!("tcp:{}", r.forward_port);
             let mut cmd = StdCommand::new(adb);
-            cmd.args(["-s", &serial, "forward", "--remove", &port])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+            cmd.args([
+                "-P",
+                &adb_port_str,
+                "-s",
+                &serial,
+                "forward",
+                "--remove",
+                &port,
+            ])
+            .env_remove("ADB_SERVER_SOCKET")
+            .env("ANDROID_ADB_SERVER_PORT", &adb_port_str)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
             configure_no_window_std(&mut cmd);
             let _ = cmd.status();
         }
@@ -1546,16 +1905,53 @@ R5CW123456A            unauthorized usb:1-1 transport_id:4
 emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:2
 192.168.1.9:5555       device product:kalama model:SM_S9280 device:dm3q transport_id:3
 ";
-        let list = parse_adb_devices_output(sample);
+        let list = parse_adb_devices_output(sample, 5038);
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].serial, "emulator-5554");
+        assert_eq!(list[0].adb_port, 5038);
         assert!(list[0].ready);
         assert!(list[0].is_emulator);
+        assert!(!list[0].is_wireless);
         assert_eq!(list[1].serial, "192.168.1.9:5555");
         assert!(list[1].ready);
         assert!(!list[1].is_emulator);
+        assert!(list[1].is_wireless);
         assert_eq!(list[2].serial, "R5CW123456A");
         assert!(!list[2].ready);
+        assert!(!list[2].is_wireless);
+    }
+
+    #[test]
+    fn parses_custom_adb_ports_from_shell_config_and_running_processes() {
+        let zshrc = "\
+# export ANDROID_ADB_SERVER_PORT=9999
+export PATH=$PATH:/usr/local/bin
+export ANDROID_ADB_SERVER_PORT=5038 # 自定义端口
+";
+        assert_eq!(parse_adb_port_from_shell_text(zshrc), Some(5038));
+
+        let socket_rc = "export ADB_SERVER_SOCKET=\"tcp:localhost:5042\"\n";
+        assert_eq!(parse_adb_port_from_shell_text(socket_rc), Some(5042));
+
+        let ps = "\
+adb -L tcp:5038 fork-server server --reply-fd 4
+adb -L tcp:localhost:5040 fork-server server --reply-fd 4
+adb -L tcp:5037 fork-server server --reply-fd 4
+/usr/bin/ssh localhost
+";
+        assert_eq!(parse_adb_ports_from_ps_output(ps), vec![5038, 5040, 5037]);
+
+        // 合并多端口扫描结果：同 serial 优先保留在线实例，并保留各自所属端口
+        let offline_on_5037 = parse_adb_devices_output("28191FDHNHXRST offline\n", 5037);
+        let ready_on_5038 = parse_adb_devices_output(
+            "28191FDHNHXRST device product:panther model:Pixel_7 device:panther\n",
+            5038,
+        );
+        let merged = merge_adb_devices(vec![offline_on_5037, ready_on_5038]);
+        assert_eq!(merged.len(), 1);
+        assert!(merged[0].ready);
+        assert_eq!(merged[0].adb_port, 5038);
+        assert_eq!(merged[0].display_name, "Pixel 7");
     }
 
     #[test]
@@ -1618,5 +2014,20 @@ emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm6
             .min(zip_bytes.len());
         let extracted = extract_single_remote_entry(&zip_bytes[start..end], adb_entry).unwrap();
         assert_eq!(extracted, b"synthetic-adb-binary-payload-v1");
+    }
+
+    #[test]
+    #[ignore = "在宿主本机实测无环境变量时的 ADB 端口自动发现与设备扫描"]
+    fn host_probe_custom_adb_port_without_env() {
+        let adb = find_adb_binary().expect("应能自动找到系统 adb");
+        let (primary, candidates) = discover_candidate_adb_ports(None);
+        eprintln!("adb={adb:?}, primary={primary}, candidates={candidates:?}");
+        assert!(!candidates.is_empty());
+        for (idx, port) in candidates.iter().copied().enumerate() {
+            if idx == 0 || is_loopback_port_listening(port) {
+                let devs = query_adb_devices_on_port(&adb, port);
+                eprintln!("port={port} listening=true devices={devs:?}");
+            }
+        }
     }
 }

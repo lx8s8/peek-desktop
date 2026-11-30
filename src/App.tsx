@@ -857,7 +857,9 @@ export default function App() {
         await api.detachExternalWindow(true).catch(() => {});
         setDockStatus(null);
       }
-      const session = await api.startAndroidMirror(device.serial);
+      const session = await api.startAndroidMirror(device.serial, {
+        adbPort: device.adbPort,
+      });
       setMirrorSession(session);
       setNotice({
         text: t("androidMirrorStartedNotice", {
@@ -1962,6 +1964,7 @@ export default function App() {
                 try {
                   const next = await api.startAndroidMirror(
                     mirrorSession.serial,
+                    { adbPort: mirrorSession.adbPort },
                   );
                   setMirrorSession(next);
                 } catch (err) {

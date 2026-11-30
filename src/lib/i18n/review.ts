@@ -484,6 +484,59 @@ export const reviewZh = {
   androidMirrorInstalling: "正在自动准备精简组件…",
   androidMirrorAdbSourceSystem: "系统 ADB 已就绪",
   androidMirrorAdbSourceManaged: "Peek 内置精简 ADB 已就绪",
+  androidMirrorAdbPortLabel: "ADB 端口",
+  androidMirrorAdbPortPlaceholder: "自动 ({{port}})",
+  androidMirrorAdbPortHint:
+    "留空将自动探测环境变量、Shell 配置与本机运行中的 ADB 端口；如需指定其他端口，可手动填写后按回车刷新",
+  androidMirrorAdbPortInvalid:
+    "ADB 端口需为 1–65535 之间的整数（留空即恢复自动探测）",
+  androidWirelessBtn: "无线连接",
+  androidWirelessBtnHint:
+    "USB 口异常或免插线时，通过扫码/配对码/IP 连接无线 ADB",
+  androidWirelessEmptyCta: "USB 口异常？试试无线 ADB 扫码连接",
+  androidWirelessTitle: "无线 ADB 配对与连接",
+  androidWirelessTabQr: "扫码配对",
+  androidWirelessTabCode: "配对码",
+  androidWirelessTabConnect: "直连 IP",
+  androidWirelessQrAlt: "Android 无线调试配对二维码",
+  androidWirelessRefreshQr: "刷新二维码",
+  androidWirelessStep1: "确保手机与当前电脑连接在同一局域网 Wi-Fi",
+  androidWirelessStep2: "手机打开「设置 → 开发者选项 → 无线调试」并启用",
+  androidWirelessStep3:
+    "点击「使用二维码配对设备」扫描左侧二维码（配对后自动连接）",
+  androidWirelessAndroid11Note:
+    "扫码与配对码适用于 Android 11+ 免 USB 无线调试；若公司 Wi-Fi 禁用 mDNS 组播，请切至「配对码」或「直连 IP」。",
+  androidWirelessWaitingScan: "正在监听局域网无线配对广播，请用手机扫码…",
+  androidWirelessGoConnect: "去直连调试端口",
+  androidWirelessCodeHint:
+    "在手机「无线调试 → 使用配对码配对设备」中查看弹出的 IP:端口 与 6 位配对码并填入下方：",
+  androidWirelessPairEndpointLabel: "配对 IP 与端口",
+  androidWirelessPairCodeLabel: "6 位配对码",
+  androidWirelessOptionalConnectLabel: "调试 IP 与端口（选填）",
+  androidWirelessOptionalConnectPlaceholder:
+    "留空自动捕获，或填无线调试主界面显示的 IP:端口",
+  androidWirelessPairAction: "配对并连接",
+  androidWirelessPairing: "正在配对…",
+  androidWirelessConnectHint:
+    "输入手机「无线调试」主界面显示的 IP:端口（已配对设备免重复配对；仅填 IP 将默认连 5555 端口）：",
+  androidWirelessConnectEndpointLabel: "设备 IP 与端口",
+  androidWirelessConnectAction: "连接",
+  androidWirelessConnecting: "连接中…",
+  androidWirelessLanTitle: "局域网已开启无线调试的设备（mDNS 自动发现）",
+  androidWirelessLanScan: "重新扫描",
+  androidWirelessLanScanning: "正在扫描…",
+  androidWirelessLanEmpty:
+    "暂未发现待连接的局域网设备；已开启无线调试时可直接点「重新扫描」或在上方输入 IP:端口。",
+  androidMirrorWirelessBadge: "无线",
+  androidMirrorDisconnectWireless: "断开无线连接",
+  androidWirelessQrCountdown: "有效 {{seconds}}s",
+  androidWirelessStartMirrorNow: "立即内嵌投屏",
+  androidWirelessBrandTouchHint:
+    "国产机型（如小米 HyperOS / OPPO / vivo）若能看到画面但无法点击，请同步开启开发者选项里的「USB 调试（安全设置）」或「禁止权限监控」。",
+  androidMirrorSwitchToWireless: "转无线",
+  androidMirrorSwitchToWirelessHint:
+    "将此 USB 真机切换为 TCP/IP 5555 无线连接，完成后即可安全拔掉 USB 线（需手机与电脑在同一 Wi-Fi）",
+  androidMirrorSwitchingWireless: "切换中…",
   androidMirrorFirstDownloadHint:
     "首次启动将自动下载并校验 scrcpy-server-v5.0.1（约 0.7 MB，兼容 Android 16/17），也可点击右侧提前预装。",
   androidMirrorServerCachedHint: "scrcpy-server-v5.0.1 已缓存就绪",
@@ -1021,6 +1074,62 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   androidMirrorInstalling: "Installing minimal components…",
   androidMirrorAdbSourceSystem: "System ADB ready",
   androidMirrorAdbSourceManaged: "Managed minimal ADB ready",
+  androidMirrorAdbPortLabel: "ADB Port",
+  androidMirrorAdbPortPlaceholder: "Auto ({{port}})",
+  androidMirrorAdbPortHint:
+    "Leave blank to auto-detect from environment, shell profile, and running ADB daemons, or enter a custom port and press Enter",
+  androidMirrorAdbPortInvalid:
+    "ADB port must be an integer between 1 and 65535 (leave blank for auto-detect)",
+  androidWirelessBtn: "Wireless",
+  androidWirelessBtnHint:
+    "Connect over Wi-Fi via QR code, pairing code, or IP:port without a USB cable",
+  androidWirelessEmptyCta: "Broken USB port? Connect via Wireless ADB QR",
+  androidWirelessTitle: "Wireless ADB Pairing & Connect",
+  androidWirelessTabQr: "QR Code",
+  androidWirelessTabCode: "Pair Code",
+  androidWirelessTabConnect: "Direct IP",
+  androidWirelessQrAlt: "Android Wireless Debugging QR code",
+  androidWirelessRefreshQr: "Refresh QR",
+  androidWirelessStep1:
+    "Connect your phone and this computer to the same Wi-Fi network",
+  androidWirelessStep2:
+    "Open Settings → Developer options → Wireless debugging and enable it",
+  androidWirelessStep3:
+    "Tap “Pair device with QR code” and scan the QR on the left",
+  androidWirelessAndroid11Note:
+    "QR and pairing code work on Android 11+ without USB. If mDNS multicast is blocked on your Wi-Fi, use Pair Code or Direct IP.",
+  androidWirelessWaitingScan:
+    "Listening for wireless pairing broadcast on LAN…",
+  androidWirelessGoConnect: "Enter debug port",
+  androidWirelessCodeHint:
+    "Open Wireless debugging → “Pair device with pairing code” on your phone and enter the IP:port and 6-digit code:",
+  androidWirelessPairEndpointLabel: "Pairing IP:port",
+  androidWirelessPairCodeLabel: "6-digit code",
+  androidWirelessOptionalConnectLabel: "Debug IP:port (optional)",
+  androidWirelessOptionalConnectPlaceholder:
+    "Auto-detect if blank, or enter IP:port from main Wireless debugging screen",
+  androidWirelessPairAction: "Pair & Connect",
+  androidWirelessPairing: "Pairing…",
+  androidWirelessConnectHint:
+    "Enter the IP:port shown on the Wireless debugging screen (already paired devices connect immediately; IP only defaults to :5555):",
+  androidWirelessConnectEndpointLabel: "Device IP:port",
+  androidWirelessConnectAction: "Connect",
+  androidWirelessConnecting: "Connecting…",
+  androidWirelessLanTitle: "Discovered wireless devices on LAN (mDNS)",
+  androidWirelessLanScan: "Rescan",
+  androidWirelessLanScanning: "Scanning…",
+  androidWirelessLanEmpty:
+    "No pending wireless devices discovered yet. Click Rescan or enter IP:port above.",
+  androidMirrorWirelessBadge: "Wi-Fi",
+  androidMirrorDisconnectWireless: "Disconnect wireless device",
+  androidWirelessQrCountdown: "Valid {{seconds}}s",
+  androidWirelessStartMirrorNow: "Embed screen now",
+  androidWirelessBrandTouchHint:
+    "On MIUI/HyperOS, ColorOS, or OriginOS, if video appears but touch is ignored, also enable “USB debugging (Security settings)” in Developer options.",
+  androidMirrorSwitchToWireless: "To Wi-Fi",
+  androidMirrorSwitchToWirelessHint:
+    "Switch this USB device to TCP/IP 5555 wireless ADB so you can unplug the cable (same Wi-Fi required)",
+  androidMirrorSwitchingWireless: "Switching…",
   androidMirrorFirstDownloadHint:
     "First launch downloads verified scrcpy-server-v5.0.1 (~0.7 MB, supports Android 16/17), or pre-download now.",
   androidMirrorServerCachedHint: "scrcpy-server-v5.0.1 cached & verified",

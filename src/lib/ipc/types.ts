@@ -152,13 +152,16 @@ export interface AndroidDeviceInfo {
   product: string;
   displayName: string;
   isEmulator: boolean;
+  isWireless?: boolean;
   ready: boolean;
+  adbPort?: number;
 }
 
 export interface AndroidMirrorEnvironment {
   adbAvailable: boolean;
   adbPath: string | null;
   adbManaged?: boolean;
+  adbPort?: number;
   serverReady: boolean;
   devices: AndroidDeviceInfo[];
 }
@@ -177,6 +180,50 @@ export interface AndroidMirrorSession {
   wsUrl: string;
   width: number;
   height: number;
+  adbPort?: number;
+}
+
+export interface WirelessQrSession {
+  sessionId: string;
+  serviceName: string;
+  password: string;
+  qrPayload: string;
+  adbPort: number;
+  expiresInSecs: number;
+}
+
+export interface WirelessQrProgress {
+  sessionId: string;
+  stage:
+    | "waiting"
+    | "pairing"
+    | "connecting"
+    | "connected"
+    | "paired_manual_connect"
+    | "expired"
+    | "error"
+    | "cancelled"
+    | string;
+  detail: string;
+  endpoint: string | null;
+  deviceSerial: string | null;
+}
+
+export interface WirelessMdnsDevice {
+  serviceName: string;
+  host: string;
+  port: number;
+  endpoint: string;
+  kind: "pairing" | "connect" | string;
+}
+
+export interface WirelessActionResult {
+  ok: boolean;
+  endpoint: string;
+  adbPort: number;
+  message: string;
+  connected: boolean;
+  env: AndroidMirrorEnvironment;
 }
 
 export type RequestSortField = "time" | "duration" | "size";

@@ -5569,9 +5569,9 @@ dialog::backdrop {
   white-space: nowrap;
 }
 .dock-picker-dialog {
-  width: min(620px, calc(100vw - 48px));
-  height: min(600px, calc(100dvh - 56px));
-  max-height: calc(100dvh - 56px);
+  width: min(680px, calc(100vw - 48px));
+  height: min(680px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -5687,6 +5687,48 @@ dialog::backdrop {
 .dock-picker-search {
   flex: 1;
 }
+.dock-adb-port-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.dock-adb-port-field:focus-within {
+  border-color: var(--accent);
+}
+.dock-adb-port-field > span {
+  white-space: nowrap;
+  user-select: none;
+}
+.dock-adb-port-field > input {
+  width: 68px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  outline: none;
+}
+.dock-adb-port-field > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+  cursor: pointer;
+}
+.dock-adb-port-field > button:hover {
+  color: var(--text);
+}
 .dock-window-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -5714,6 +5756,281 @@ dialog::backdrop {
 .dock-window-empty span {
   font-size: 11px;
 }
+.dock-window-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.dock-window-row > .dock-window-item {
+  flex: 1;
+  min-width: 0;
+}
+.dock-wireless-disconnect-btn {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.dock-wireless-disconnect-btn:hover {
+  color: var(--red);
+}
+.dock-wireless-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+.dock-wireless-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--bg);
+  flex-shrink: 0;
+}
+.dock-wireless-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dock-wireless-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+.dock-wireless-title > svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.dock-wireless-title > strong {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dock-wireless-modes button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dock-wireless-qr-grid {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.dock-wireless-qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.dock-wireless-qr-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.dock-wireless-countdown {
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.dock-wireless-brand-tip {
+  margin: 0;
+  padding-top: 5px;
+  border-top: 1px dashed color-mix(in srgb, var(--border) 75%, transparent);
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.dock-usb-wireless-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.dock-inline-success {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--green) 42%, var(--border));
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 11px;
+}
+.dock-wireless-qr-box > svg {
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+}
+.dock-wireless-qr-placeholder {
+  width: 144px;
+  height: 144px;
+  border-radius: 7px;
+  border: 1px dashed var(--border);
+  background: var(--subtle);
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+}
+.dock-wireless-qr-guide {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.dock-wireless-steps {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.dock-wireless-footnote {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.dock-wireless-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--subtle);
+  font-size: 11px;
+  color: var(--text);
+}
+.dock-wireless-status.is-connected {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+  background: var(--green-soft);
+  color: var(--green);
+}
+.dock-wireless-status.is-error,
+.dock-wireless-status.is-expired {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.dock-wireless-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.dock-wireless-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dock-wireless-form-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.dock-wireless-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.dock-wireless-field.is-short {
+  flex: 0 0 130px;
+}
+.dock-wireless-field > input {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.dock-wireless-field > input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.dock-wireless-submit {
+  flex-shrink: 0;
+}
+.dock-wireless-lan-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.dock-wireless-lan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.dock-wireless-lan-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dock-wireless-lan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+.dock-wireless-lan-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+.dock-wireless-lan-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.dock-wireless-lan-info strong {
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.dock-wireless-lan-info small {
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dock-wireless-lan-empty {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
 .dock-window-item {
   display: flex;
   align-items: center;

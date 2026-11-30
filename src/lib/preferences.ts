@@ -513,3 +513,47 @@ export function writeAndroidMirrorWidth(width: number) {
   );
   writePreference(ANDROID_MIRROR_WIDTH_KEY, String(clamped));
 }
+
+const ANDROID_ADB_PORT_KEY = "androidAdbPort";
+
+/** 读取可选的自定义 ADB Server 端口（null 表示自动探测环境变量 / Shell 配置 / 运行中的 ADB 进程）。 */
+export function readAndroidAdbPort(): number | null {
+  const raw = readPreference(ANDROID_ADB_PORT_KEY, "").trim();
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) return null;
+  return parsed;
+}
+
+/** 持久化保存自定义 ADB Server 端口（传 null 恢复自动探测）。 */
+export function writeAndroidAdbPort(port: number | null) {
+  if (port == null || !Number.isInteger(port) || port < 1 || port > 65535) {
+    writePreference(ANDROID_ADB_PORT_KEY, "");
+    return;
+  }
+  writePreference(ANDROID_ADB_PORT_KEY, String(port));
+}
+
+const LAST_WIRELESS_HOST_KEY = "androidWirelessLastHost";
+
+/** 读取最近一次手动无线调试输入的局域网 IP / 主机名，便于下次快速补填端口。 */
+export function readLastWirelessHost(): string {
+  return readPreference(LAST_WIRELESS_HOST_KEY, "").trim();
+}
+
+/** 持久化保存最近一次无线调试设备 IP / 主机名（自动剥离端口号）。 */
+export function writeLastWirelessHost(endpointOrHost: string) {
+  const trimmed = endpointOrHost.trim();
+  if (!trimmed) return;
+  let host = trimmed;
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    if (end > 1) host = trimmed.slice(0, end + 1);
+  } else {
+    const idx = trimmed.lastIndexOf(":");
+    if (idx > 0) host = trimmed.slice(0, idx);
+  }
+  if (host.length <= 128) {
+    writePreference(LAST_WIRELESS_HOST_KEY, host);
+  }
+}

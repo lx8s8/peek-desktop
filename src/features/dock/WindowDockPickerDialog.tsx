@@ -13,12 +13,18 @@ import {
   ShieldAlert,
   Smartphone,
   Unlink,
+  Wifi,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/button";
 import { api } from "../../lib/ipc/client";
-import { formatBytes } from "../../lib/preferences";
+import {
+  formatBytes,
+  readAndroidAdbPort,
+  writeAndroidAdbPort,
+} from "../../lib/preferences";
+import { AndroidWirelessPanel } from "./AndroidWirelessPanel";
 import type {
   AndroidDeviceInfo,
   AndroidMirrorEnvironment,
@@ -41,6 +47,20 @@ export interface WindowDockPickerDialogProps {
   onStartAndroidMirror?: (device: AndroidDeviceInfo) => Promise<void>;
   onStopAndroidMirror?: () => void;
   onClose: () => void;
+}
+
+function parseCustomAdbPortInput(raw: string): {
+  valid: boolean;
+  port: number | null;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true, port: null };
+  if (!/^\d{1,5}$/.test(trimmed)) return { valid: false, port: null };
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    return { valid: false, port: null };
+  }
+  return { valid: true, port: parsed };
 }
 
 /** 模拟器协同与窗口停靠选择器：支持 Android 单窗口内嵌投屏（默认）与任意外部窗口 0px 贴合双模式。 */
@@ -67,9 +87,23 @@ export function WindowDockPickerDialog({
   const [installProgress, setInstallProgress] =
     useState<AndroidMirrorSetupProgress | null>(null);
   const [startingSerial, setStartingSerial] = useState<string | null>(null);
-  const busyAndroid = installingEnv || Boolean(startingSerial);
+  const [switchingSerial, setSwitchingSerial] = useState<string | null>(null);
+  const busyAndroid =
+    installingEnv || Boolean(startingSerial) || Boolean(switchingSerial);
   const [error, setError] = useState<string | null>(null);
+  const [wirelessNotice, setWirelessNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [committedCustomPort, setCommittedCustomPort] = useState<number | null>(
+    () => readAndroidAdbPort(),
+  );
+  const [customPortInput, setCustomPortInput] = useState<string>(() => {
+    const saved = readAndroidAdbPort();
+    return saved != null ? String(saved) : "";
+  });
+  const [wirelessOpen, setWirelessOpen] = useState(false);
+  const [disconnectingSerial, setDisconnectingSerial] = useState<string | null>(
+    null,
+  );
   const [windowData, setWindowData] = useState<WindowDockListResponse | null>(
     null,
   );
@@ -92,11 +126,13 @@ export function WindowDockPickerDialog({
     }
   }, []);
 
-  const loadAndroid = useCallback(async () => {
+  const loadAndroid = useCallback(async (overridePort?: number | null) => {
+    const targetPort =
+      overridePort !== undefined ? overridePort : readAndroidAdbPort();
     setLoadingAndroid(true);
     setError(null);
     try {
-      const response = await api.listAndroidDevices();
+      const response = await api.listAndroidDevices(targetPort);
       setAndroidEnv(response);
     } catch (err) {
       setError(String(err));
@@ -104,6 +140,26 @@ export function WindowDockPickerDialog({
       setLoadingAndroid(false);
     }
   }, []);
+
+  const commitPortAndRefresh = useCallback(
+    (rawInput: string) => {
+      const parsed = parseCustomAdbPortInput(rawInput);
+      if (!parsed.valid) {
+        setError(t("androidMirrorAdbPortInvalid"));
+        return;
+      }
+      writeAndroidAdbPort(parsed.port);
+      setCommittedCustomPort(parsed.port);
+      setCustomPortInput(parsed.port != null ? String(parsed.port) : "");
+      void loadAndroid(parsed.port);
+    },
+    [loadAndroid, t],
+  );
+
+  const refreshAndroidCommitted = useCallback(
+    () => loadAndroid(committedCustomPort),
+    [loadAndroid, committedCustomPort],
+  );
 
   useEffect(() => {
     if (activeTab === "android") {
@@ -162,22 +218,47 @@ export function WindowDockPickerDialog({
     }
   };
 
-  const handlePrepareAndroidEnv = async () => {
-    if (busyAndroid) return;
+  const handlePrepareAndroidEnv = async (): Promise<boolean> => {
+    if (busyAndroid) return false;
+    const parsedPort = parseCustomAdbPortInput(customPortInput);
+    if (!parsedPort.valid) {
+      setError(t("androidMirrorAdbPortInvalid"));
+      return false;
+    }
+    writeAndroidAdbPort(parsedPort.port);
+    setCommittedCustomPort(parsedPort.port);
     setInstallingEnv(true);
     setInstallProgress(null);
     setError(null);
     try {
       const updated = await api.prepareAndroidMirrorEnv((progress) => {
         setInstallProgress(progress);
-      });
+      }, parsedPort.port);
       setAndroidEnv(updated);
+      return updated.adbAvailable;
     } catch (err) {
       setError(String(err));
+      return false;
     } finally {
       setInstallingEnv(false);
       setInstallProgress(null);
     }
+  };
+
+  const handleOpenWireless = async () => {
+    if (busyAndroid) return;
+    setError(null);
+    setWirelessNotice(null);
+    if (wirelessOpen) {
+      setWirelessOpen(false);
+      return;
+    }
+    // 本机缺失 ADB 时先走带实时进度条的精简组件安装，装完自动展开无线连接面板
+    if (androidEnv && !androidEnv.adbAvailable) {
+      const ready = await handlePrepareAndroidEnv();
+      if (!ready) return;
+    }
+    setWirelessOpen(true);
   };
 
   const handleStartMirror = async (device: AndroidDeviceInfo) => {
@@ -191,6 +272,43 @@ export function WindowDockPickerDialog({
       setError(String(err));
     } finally {
       setStartingSerial(null);
+    }
+  };
+
+  const handleDisconnectWireless = async (device: AndroidDeviceInfo) => {
+    if (busyAndroid || disconnectingSerial) return;
+    setDisconnectingSerial(device.serial);
+    setError(null);
+    setWirelessNotice(null);
+    try {
+      const updated = await api.disconnectAndroidWireless(device.serial, {
+        devicePort: device.adbPort ?? null,
+        customPort: committedCustomPort,
+      });
+      setAndroidEnv(updated);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setDisconnectingSerial(null);
+    }
+  };
+
+  const handleSwitchUsbToWireless = async (device: AndroidDeviceInfo) => {
+    if (busyAndroid || disconnectingSerial) return;
+    setSwitchingSerial(device.serial);
+    setError(null);
+    setWirelessNotice(null);
+    try {
+      const res = await api.switchAndroidUsbToWireless(device.serial, {
+        adbPort: device.adbPort ?? null,
+        customPort: committedCustomPort,
+      });
+      setAndroidEnv(res.env);
+      setWirelessNotice(res.message);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSwitchingSerial(null);
     }
   };
 
@@ -262,6 +380,7 @@ export function WindowDockPickerDialog({
             onClick={() => {
               setQuery("");
               setError(null);
+              setWirelessOpen(false);
               setActiveTab("external");
             }}
           >
@@ -286,6 +405,9 @@ export function WindowDockPickerDialog({
                               ? "androidMirrorAdbSourceManaged"
                               : "androidMirrorAdbSourceSystem",
                           )}
+                          {androidEnv.adbPort && androidEnv.adbPort !== 5037
+                            ? ` (:${androidEnv.adbPort})`
+                            : ""}
                         </span>
                       </span>
                       <span className="dock-mirror-hint">
@@ -398,8 +520,54 @@ export function WindowDockPickerDialog({
                 </label>
                 <Button
                   size="sm"
+                  variant={wirelessOpen ? "primary" : "default"}
+                  disabled={busyAndroid}
+                  title={t("androidWirelessBtnHint")}
+                  onClick={() => void handleOpenWireless()}
+                >
+                  <Wifi size={12} aria-hidden="true" />
+                  {t("androidWirelessBtn")}
+                </Button>
+                <label
+                  className="dock-adb-port-field"
+                  title={t("androidMirrorAdbPortHint")}
+                >
+                  <span>{t("androidMirrorAdbPortLabel")}</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label={t("androidMirrorAdbPortLabel")}
+                    placeholder={t("androidMirrorAdbPortPlaceholder", {
+                      port: androidEnv?.adbPort ?? 5037,
+                    })}
+                    value={customPortInput}
+                    disabled={loadingAndroid || busyAndroid}
+                    onChange={(event) => {
+                      const next = event.target.value.replace(/[^\d]/g, "");
+                      setCustomPortInput(next.slice(0, 5));
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitPortAndRefresh(customPortInput);
+                      }
+                    }}
+                  />
+                  {customPortInput && (
+                    <button
+                      type="button"
+                      aria-label={t("dismiss")}
+                      disabled={loadingAndroid || busyAndroid}
+                      onClick={() => commitPortAndRefresh("")}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </label>
+                <Button
+                  size="sm"
                   disabled={loadingAndroid || busyAndroid}
-                  onClick={() => void loadAndroid()}
+                  onClick={() => commitPortAndRefresh(customPortInput)}
                 >
                   <RefreshCw size={12} aria-hidden="true" />
                   {t("androidMirrorRefresh")}
@@ -419,6 +587,29 @@ export function WindowDockPickerDialog({
                   </Button>
                 )}
               </div>
+
+              {wirelessOpen && (
+                <AndroidWirelessPanel
+                  customPort={committedCustomPort}
+                  devices={androidEnv?.devices ?? []}
+                  disabled={busyAndroid}
+                  onEnvUpdated={(updated) => setAndroidEnv(updated)}
+                  onRefreshDevices={refreshAndroidCommitted}
+                  onStartMirror={
+                    onStartAndroidMirror
+                      ? (dev) => void handleStartMirror(dev)
+                      : undefined
+                  }
+                  onClose={() => setWirelessOpen(false)}
+                />
+              )}
+
+              {wirelessNotice && (
+                <div className="dock-inline-success" role="status">
+                  <CheckCircle2 size={13} aria-hidden="true" />
+                  <span>{wirelessNotice}</span>
+                </div>
+              )}
 
               {error && (
                 <div className="inline-note warning" role="alert">
@@ -441,53 +632,116 @@ export function WindowDockPickerDialog({
                     <Smartphone size={22} aria-hidden="true" />
                     <strong>{t("androidMirrorEmpty")}</strong>
                     <span>{t("androidMirrorEmptyHint")}</span>
+                    {!wirelessOpen && (
+                      <Button
+                        size="sm"
+                        disabled={busyAndroid}
+                        onClick={() => void handleOpenWireless()}
+                      >
+                        <Wifi size={12} aria-hidden="true" />
+                        {t("androidWirelessEmptyCta")}
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   filteredDevices.map((dev) => {
                     const isActive = activeMirrorSerial === dev.serial;
+                    const isWireless =
+                      dev.isWireless ??
+                      (!dev.isEmulator &&
+                        (dev.serial.includes("._adb-tls-connect._tcp") ||
+                          dev.serial.includes(":")));
+                    const canSwitchToWireless =
+                      dev.ready && !dev.isEmulator && !isWireless;
                     const disabled =
                       !dev.ready || busyAndroid || !onStartAndroidMirror;
                     return (
-                      <button
-                        key={dev.serial}
-                        type="button"
-                        className={`dock-window-item${isActive ? " is-attached" : ""}${dev.isEmulator ? " is-emulator" : ""}`}
-                        disabled={disabled}
-                        onClick={() => void handleStartMirror(dev)}
-                      >
-                        <span className="dock-window-icon" aria-hidden="true">
-                          <Smartphone size={15} />
-                        </span>
-                        <span className="dock-window-meta">
-                          <span className="dock-window-title-row">
-                            <strong title={dev.displayName}>
-                              {dev.displayName}
-                            </strong>
-                            <span className="dock-emulator-pill">
-                              {t(
-                                dev.isEmulator
-                                  ? "windowDockEmulatorBadge"
-                                  : "androidMirrorPhysicalBadge",
-                              )}
-                            </span>
-                            {isActive && (
-                              <span className="dock-attached-pill">
-                                {t("androidMirrorConnectedBadge")}
-                              </span>
+                      <div key={dev.serial} className="dock-window-row">
+                        <button
+                          type="button"
+                          className={`dock-window-item${isActive ? " is-attached" : ""}${dev.isEmulator ? " is-emulator" : ""}`}
+                          disabled={disabled}
+                          onClick={() => void handleStartMirror(dev)}
+                        >
+                          <span className="dock-window-icon" aria-hidden="true">
+                            {isWireless ? (
+                              <Wifi size={15} />
+                            ) : (
+                              <Smartphone size={15} />
                             )}
                           </span>
-                          <small>
-                            {dev.ready
-                              ? `${dev.serial}${dev.product ? ` · ${dev.product}` : ""}`
-                              : t("androidMirrorNotReady", {
-                                  state: dev.state,
-                                })}
-                          </small>
-                        </span>
-                        <span className="dock-window-action">
-                          {t("androidMirrorStartAction")}
-                        </span>
-                      </button>
+                          <span className="dock-window-meta">
+                            <span className="dock-window-title-row">
+                              <strong title={dev.displayName}>
+                                {dev.displayName}
+                              </strong>
+                              <span className="dock-emulator-pill">
+                                {t(
+                                  dev.isEmulator
+                                    ? "windowDockEmulatorBadge"
+                                    : "androidMirrorPhysicalBadge",
+                                )}
+                              </span>
+                              {isWireless && (
+                                <span className="dock-wireless-pill">
+                                  {t("androidMirrorWirelessBadge")}
+                                </span>
+                              )}
+                              {isActive && (
+                                <span className="dock-attached-pill">
+                                  {t("androidMirrorConnectedBadge")}
+                                </span>
+                              )}
+                            </span>
+                            <small>
+                              {dev.ready
+                                ? `${dev.serial}${dev.product ? ` · ${dev.product}` : ""}${
+                                    dev.adbPort && dev.adbPort !== 5037
+                                      ? ` · ADB :${dev.adbPort}`
+                                      : ""
+                                  }`
+                                : t("androidMirrorNotReady", {
+                                    state: dev.state,
+                                  })}
+                            </small>
+                          </span>
+                          <span className="dock-window-action">
+                            {t("androidMirrorStartAction")}
+                          </span>
+                        </button>
+                        {canSwitchToWireless && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="dock-usb-wireless-btn"
+                            disabled={
+                              busyAndroid || Boolean(disconnectingSerial)
+                            }
+                            title={t("androidMirrorSwitchToWirelessHint")}
+                            onClick={() => void handleSwitchUsbToWireless(dev)}
+                          >
+                            <Wifi size={12} aria-hidden="true" />
+                            {switchingSerial === dev.serial
+                              ? t("androidMirrorSwitchingWireless")
+                              : t("androidMirrorSwitchToWireless")}
+                          </Button>
+                        )}
+                        {isWireless && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="dock-wireless-disconnect-btn"
+                            disabled={
+                              busyAndroid || disconnectingSerial === dev.serial
+                            }
+                            aria-label={t("androidMirrorDisconnectWireless")}
+                            title={t("androidMirrorDisconnectWireless")}
+                            onClick={() => void handleDisconnectWireless(dev)}
+                          >
+                            <Unlink size={13} />
+                          </Button>
+                        )}
+                      </div>
                     );
                   })
                 )}

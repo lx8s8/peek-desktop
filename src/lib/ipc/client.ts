@@ -48,6 +48,10 @@ import type {
   AndroidMirrorEnvironment,
   AndroidMirrorSession,
   AndroidMirrorSetupProgress,
+  WirelessActionResult,
+  WirelessMdnsDevice,
+  WirelessQrProgress,
+  WirelessQrSession,
 } from "./types";
 
 export const desktop = isTauri();
@@ -355,22 +359,27 @@ export const api = {
           lost: false,
           message: null,
         }),
-  listAndroidDevices: () =>
+  listAndroidDevices: (customPort?: number | null) =>
     desktop
-      ? invoke<AndroidMirrorEnvironment>("list_android_devices")
+      ? invoke<AndroidMirrorEnvironment>("list_android_devices", {
+          customPort: customPort ?? null,
+        })
       : Promise.resolve({
           adbAvailable: false,
           adbPath: null,
           adbManaged: false,
+          adbPort: 5037,
           serverReady: false,
           devices: [],
         }),
   prepareAndroidMirrorEnv: (
     onProgress: (progress: AndroidMirrorSetupProgress) => void,
+    customPort?: number | null,
   ) => {
     const progress = new Channel<AndroidMirrorSetupProgress>();
     progress.onmessage = onProgress;
     return invoke<AndroidMirrorEnvironment>("prepare_android_mirror_env", {
+      customPort: customPort ?? null,
       progress,
     }).finally(() => {
       progress.onmessage = () => {};
@@ -378,13 +387,80 @@ export const api = {
   },
   startAndroidMirror: (
     serial: string,
-    options?: { maxSize?: number; maxFps?: number; bitRate?: number },
+    options?: {
+      adbPort?: number | null;
+      maxSize?: number;
+      maxFps?: number;
+      bitRate?: number;
+    },
   ) =>
     invoke<AndroidMirrorSession>("start_android_mirror", {
       serial,
+      adbPort: options?.adbPort ?? null,
       maxSize: options?.maxSize ?? null,
       maxFps: options?.maxFps ?? null,
       bitRate: options?.bitRate ?? null,
     }),
   stopAndroidMirror: () => invoke<void>("stop_android_mirror"),
+  startAndroidWirelessQr: (
+    onProgress: (progress: WirelessQrProgress) => void,
+    customPort?: number | null,
+  ) => {
+    const progress = new Channel<WirelessQrProgress>();
+    progress.onmessage = onProgress;
+    return invoke<WirelessQrSession>("start_android_wireless_qr", {
+      customPort: customPort ?? null,
+      progress,
+    });
+  },
+  stopAndroidWirelessQr: () =>
+    desktop ? invoke<void>("stop_android_wireless_qr") : Promise.resolve(),
+  pairAndroidWireless: (
+    pairingEndpoint: string,
+    pairingCode: string,
+    options?: {
+      connectEndpoint?: string | null;
+      customPort?: number | null;
+    },
+  ) =>
+    invoke<WirelessActionResult>("pair_android_wireless", {
+      pairingEndpoint,
+      pairingCode,
+      connectEndpoint: options?.connectEndpoint ?? null,
+      customPort: options?.customPort ?? null,
+    }),
+  connectAndroidWireless: (endpoint: string, customPort?: number | null) =>
+    invoke<WirelessActionResult>("connect_android_wireless", {
+      endpoint,
+      customPort: customPort ?? null,
+    }),
+  disconnectAndroidWireless: (
+    serial: string,
+    options?: { devicePort?: number | null; customPort?: number | null },
+  ) =>
+    invoke<AndroidMirrorEnvironment>("disconnect_android_wireless", {
+      serial,
+      devicePort: options?.devicePort ?? null,
+      customPort: options?.customPort ?? null,
+    }),
+  switchAndroidUsbToWireless: (
+    serial: string,
+    options?: {
+      adbPort?: number | null;
+      customPort?: number | null;
+      tcpPort?: number;
+    },
+  ) =>
+    invoke<WirelessActionResult>("switch_android_usb_to_wireless", {
+      serial,
+      adbPort: options?.adbPort ?? null,
+      customPort: options?.customPort ?? null,
+      tcpPort: options?.tcpPort ?? null,
+    }),
+  discoverAndroidWirelessServices: (customPort?: number | null) =>
+    desktop
+      ? invoke<WirelessMdnsDevice[]>("discover_android_wireless_services", {
+          customPort: customPort ?? null,
+        })
+      : Promise.resolve([]),
 };

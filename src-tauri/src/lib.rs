@@ -132,6 +132,13 @@ pub fn run() {
             commands::prepare_android_mirror_env,
             commands::start_android_mirror,
             commands::stop_android_mirror,
+            commands::start_android_wireless_qr,
+            commands::stop_android_wireless_qr,
+            commands::pair_android_wireless,
+            commands::connect_android_wireless,
+            commands::disconnect_android_wireless,
+            commands::switch_android_usb_to_wireless,
+            commands::discover_android_wireless_services,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Peek Desktop")

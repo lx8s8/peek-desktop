@@ -1592,18 +1592,20 @@ pub fn window_dock_status(
 pub fn list_android_devices(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    custom_port: Option<u16>,
 ) -> crate::mirror::AndroidMirrorEnvironment {
-    state.android_mirror.list_devices(&app)
+    state.android_mirror.list_devices(&app, custom_port)
 }
 
 #[tauri::command]
 pub async fn prepare_android_mirror_env(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    custom_port: Option<u16>,
     progress: Channel<crate::mirror::AndroidMirrorSetupProgress>,
 ) -> Result<crate::mirror::AndroidMirrorEnvironment> {
     let mgr = Arc::clone(&state.android_mirror);
-    mgr.prepare_environment(&app, move |item| {
+    mgr.prepare_environment(&app, custom_port, move |item| {
         let _ = progress.send(item);
     })
     .await
@@ -1614,17 +1616,23 @@ pub async fn start_android_mirror(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     serial: String,
+    adb_port: Option<u16>,
     max_size: Option<u32>,
     max_fps: Option<u32>,
     bit_rate: Option<u32>,
 ) -> Result<crate::mirror::AndroidMirrorSession> {
     let mgr = Arc::clone(&state.android_mirror);
+    let wireless = crate::mirror::is_wireless_serial(serial.trim());
+    let default_size = if wireless { 960 } else { 1080 };
+    let default_fps = if wireless { 30 } else { 60 };
+    let default_bitrate = if wireless { 2_500_000 } else { 4_000_000 };
     mgr.start(
         &app,
         serial,
-        max_size.unwrap_or(1080),
-        max_fps.unwrap_or(60),
-        bit_rate.unwrap_or(4_000_000),
+        adb_port,
+        max_size.unwrap_or(default_size),
+        max_fps.unwrap_or(default_fps),
+        bit_rate.unwrap_or(default_bitrate),
     )
     .await
 }
@@ -1634,4 +1642,99 @@ pub async fn stop_android_mirror(state: State<'_, AppState>) -> Result<()> {
     let mgr = Arc::clone(&state.android_mirror);
     mgr.stop().await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn start_android_wireless_qr(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    custom_port: Option<u16>,
+    progress: Channel<crate::mirror::WirelessQrProgress>,
+) -> Result<crate::mirror::WirelessQrSession> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.start_wireless_qr_pairing(&app, custom_port, move |evt| {
+        let _ = progress.send(evt);
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn stop_android_wireless_qr(state: State<'_, AppState>) -> Result<()> {
+    state.android_mirror.stop_wireless_qr_pairing();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pair_android_wireless(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pairing_endpoint: String,
+    pairing_code: String,
+    connect_endpoint: Option<String>,
+    custom_port: Option<u16>,
+) -> Result<crate::mirror::WirelessActionResult> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.pair_wireless_with_code(
+        &app,
+        pairing_endpoint,
+        pairing_code,
+        connect_endpoint,
+        custom_port,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn connect_android_wireless(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    endpoint: String,
+    custom_port: Option<u16>,
+) -> Result<crate::mirror::WirelessActionResult> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.connect_wireless_endpoint(&app, endpoint, custom_port)
+        .await
+}
+
+#[tauri::command]
+pub async fn disconnect_android_wireless(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    device_port: Option<u16>,
+    custom_port: Option<u16>,
+) -> Result<crate::mirror::AndroidMirrorEnvironment> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.disconnect_wireless_device(&app, serial, device_port, custom_port)
+        .await
+}
+
+#[tauri::command]
+pub async fn switch_android_usb_to_wireless(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    adb_port: Option<u16>,
+    custom_port: Option<u16>,
+    tcp_port: Option<u16>,
+) -> Result<crate::mirror::WirelessActionResult> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.switch_usb_to_wireless(
+        &app,
+        serial,
+        adb_port,
+        custom_port,
+        tcp_port.unwrap_or(5555),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn discover_android_wireless_services(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    custom_port: Option<u16>,
+) -> Result<Vec<crate::mirror::WirelessMdnsDevice>> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.discover_wireless_services(&app, custom_port).await
 }

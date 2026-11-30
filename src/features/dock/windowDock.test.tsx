@@ -11,10 +11,14 @@ import {
   DEFAULT_WINDOW_DOCK_PREFS,
   MAX_ANDROID_MIRROR_WIDTH,
   MIN_ANDROID_MIRROR_WIDTH,
+  readAndroidAdbPort,
   readAndroidMirrorWidth,
+  readLastWirelessHost,
   readSidebarCollapsed,
   readWindowDockPrefs,
+  writeAndroidAdbPort,
   writeAndroidMirrorWidth,
+  writeLastWirelessHost,
   writeSidebarCollapsed,
   writeWindowDockPrefs,
 } from "../../lib/preferences";
@@ -26,6 +30,13 @@ vi.mock("../../lib/ipc/client", () => ({
     requestWindowDockPermission: vi.fn(),
     listAndroidDevices: vi.fn(),
     prepareAndroidMirrorEnv: vi.fn(),
+    startAndroidWirelessQr: vi.fn(),
+    stopAndroidWirelessQr: vi.fn().mockResolvedValue(undefined),
+    pairAndroidWireless: vi.fn(),
+    connectAndroidWireless: vi.fn(),
+    disconnectAndroidWireless: vi.fn(),
+    switchAndroidUsbToWireless: vi.fn(),
+    discoverAndroidWirelessServices: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -106,6 +117,20 @@ describe("windowDock, mirror & sidebar preferences", () => {
     expect(readAndroidMirrorWidth()).toBe(MIN_ANDROID_MIRROR_WIDTH);
     writeAndroidMirrorWidth(999);
     expect(readAndroidMirrorWidth()).toBe(MAX_ANDROID_MIRROR_WIDTH);
+
+    expect(readAndroidAdbPort()).toBeNull();
+    writeAndroidAdbPort(5038);
+    expect(readAndroidAdbPort()).toBe(5038);
+    writeAndroidAdbPort(0);
+    expect(readAndroidAdbPort()).toBeNull();
+    writeAndroidAdbPort(null);
+    expect(readAndroidAdbPort()).toBeNull();
+
+    expect(readLastWirelessHost()).toBe("");
+    writeLastWirelessHost("192.168.1.25:37841");
+    expect(readLastWirelessHost()).toBe("192.168.1.25");
+    writeLastWirelessHost("[fe80::1]:40123");
+    expect(readLastWirelessHost()).toBe("[fe80::1]");
   });
 });
 
@@ -195,6 +220,362 @@ describe("WindowDockPickerDialog", () => {
 
     expect(await screen.findByText("Pixel 9 Pro")).toBeTruthy();
     expect(screen.getByText("Peek 内置精简 ADB 已就绪")).toBeTruthy();
+    expect(api.prepareAndroidMirrorEnv).toHaveBeenCalledOnce();
+  });
+
+  it("自动识别并展示非默认 ADB 端口，并支持手动覆盖端口持久化刷新", async () => {
+    const customPortPhone: AndroidDeviceInfo = {
+      serial: "28191FDHNHXRST",
+      state: "device",
+      model: "Pixel 7",
+      product: "panther",
+      displayName: "Pixel 7",
+      isEmulator: false,
+      ready: true,
+      adbPort: 5038,
+    };
+    vi.mocked(api.listAndroidDevices).mockResolvedValue({
+      adbAvailable: true,
+      adbPath: "/Users/test/Library/Android/sdk/platform-tools/adb",
+      adbManaged: false,
+      adbPort: 5038,
+      serverReady: true,
+      devices: [customPortPhone],
+    });
+    const onStartAndroidMirror = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <WindowDockPickerDialog
+        mode="sideLeft"
+        attachedWindowId={null}
+        onModeChange={vi.fn()}
+        onSelectWindow={vi.fn()}
+        onDetach={vi.fn()}
+        onStartAndroidMirror={onStartAndroidMirror}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Pixel 7")).toBeTruthy();
+    expect(screen.getByText("系统 ADB 已就绪 (:5038)")).toBeTruthy();
+    expect(screen.getByText(/ADB :5038/)).toBeTruthy();
+    expect(api.listAndroidDevices).toHaveBeenCalledWith(null);
+
+    const portInput = screen.getByLabelText("ADB 端口");
+    fireEvent.change(portInput, { target: { value: "5040" } });
+    fireEvent.keyDown(portInput, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(api.listAndroidDevices).toHaveBeenLastCalledWith(5040),
+    );
+    expect(readAndroidAdbPort()).toBe(5040);
+
+    fireEvent.click(screen.getByText("Pixel 7"));
+    await waitFor(() =>
+      expect(onStartAndroidMirror).toHaveBeenCalledWith(customPortPhone),
+    );
+  });
+
+  it("支持无线 ADB 扫码配对实时回调、6 位配对码配对、局域网直连与断开无线设备", async () => {
+    const wirelessPhone: AndroidDeviceInfo = {
+      serial: "192.168.1.25:41235",
+      state: "device",
+      model: "Pixel 8 Pro",
+      product: "husky",
+      displayName: "Pixel 8 Pro",
+      isEmulator: false,
+      isWireless: true,
+      ready: true,
+      adbPort: 5038,
+    };
+    vi.mocked(api.listAndroidDevices)
+      .mockResolvedValueOnce({
+        adbAvailable: true,
+        adbPath: "/usr/local/bin/adb",
+        adbManaged: false,
+        adbPort: 5038,
+        serverReady: true,
+        devices: [],
+      })
+      .mockResolvedValueOnce({
+        adbAvailable: true,
+        adbPath: "/usr/local/bin/adb",
+        adbManaged: false,
+        adbPort: 5038,
+        serverReady: true,
+        devices: [wirelessPhone],
+      });
+    let qrEmit:
+      | ((evt: {
+          sessionId: string;
+          stage: string;
+          detail: string;
+          endpoint: string | null;
+          deviceSerial: string | null;
+        }) => void)
+      | null = null;
+    vi.mocked(api.startAndroidWirelessQr).mockImplementation(async (onEvt) => {
+      qrEmit = onEvt;
+      return {
+        sessionId: "qr-sess-1",
+        serviceName: "peek-adb-test123456",
+        password: "PassWord123456",
+        qrPayload: "WIFI:T:ADB;S:peek-adb-test123456;P:PassWord123456;;",
+        adbPort: 5038,
+        expiresInSecs: 180,
+      };
+    });
+    vi.mocked(api.pairAndroidWireless).mockResolvedValue({
+      ok: true,
+      endpoint: "192.168.1.25:41235",
+      adbPort: 5038,
+      message: "配对并自动连接成功：192.168.1.25:41235",
+      connected: true,
+      env: {
+        adbAvailable: true,
+        adbPath: "/usr/local/bin/adb",
+        adbManaged: false,
+        adbPort: 5038,
+        serverReady: true,
+        devices: [wirelessPhone],
+      },
+    });
+    vi.mocked(api.discoverAndroidWirelessServices).mockResolvedValue([
+      {
+        serviceName: "adb-pixel8",
+        host: "192.168.1.88",
+        port: 43210,
+        endpoint: "192.168.1.88:43210",
+        kind: "connect",
+      },
+    ]);
+    vi.mocked(api.connectAndroidWireless).mockResolvedValue({
+      ok: true,
+      endpoint: "192.168.1.88:43210",
+      adbPort: 5038,
+      message: "connected to 192.168.1.88:43210",
+      connected: true,
+      env: {
+        adbAvailable: true,
+        adbPath: "/usr/local/bin/adb",
+        adbManaged: false,
+        adbPort: 5038,
+        serverReady: true,
+        devices: [wirelessPhone],
+      },
+    });
+    vi.mocked(api.disconnectAndroidWireless).mockResolvedValue({
+      adbAvailable: true,
+      adbPath: "/usr/local/bin/adb",
+      adbManaged: false,
+      adbPort: 5038,
+      serverReady: true,
+      devices: [],
+    });
+
+    const onStartAndroidMirror = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WindowDockPickerDialog
+        mode="sideLeft"
+        attachedWindowId={null}
+        onModeChange={vi.fn()}
+        onSelectWindow={vi.fn()}
+        onDetach={vi.fn()}
+        onStartAndroidMirror={onStartAndroidMirror}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // 1. 空列表状态下点击无线连接入口，自动启动扫码配对并渲染二维码与倒计时
+    const cta = await screen.findByRole("button", {
+      name: "USB 口异常？试试无线 ADB 扫码连接",
+    });
+    fireEvent.click(cta);
+
+    expect(
+      await screen.findByRole("img", { name: "Android 无线调试配对二维码" }),
+    ).toBeTruthy();
+    expect(screen.getByText("有效 180s")).toBeTruthy();
+    expect(api.startAndroidWirelessQr).toHaveBeenCalledOnce();
+
+    // 编辑 ADB 端口草稿但未按回车时，不应误触发二维码重建
+    const portInput = screen.getByLabelText("ADB 端口");
+    fireEvent.change(portInput, { target: { value: "5" } });
+    fireEvent.change(portInput, { target: { value: "503" } });
+    expect(api.startAndroidWirelessQr).toHaveBeenCalledOnce();
+
+    // 2. 模拟后端扫码配对并自动连接成功事件，触发设备列表刷新并出现无线徽标与「立即内嵌投屏」
+    qrEmit!({
+      sessionId: "qr-sess-1",
+      stage: "connected",
+      detail: "无线设备已配对并连接就绪（192.168.1.25:41235）",
+      endpoint: "192.168.1.25:41235",
+      deviceSerial: "192.168.1.25:41235",
+    });
+    expect(await screen.findByText("Pixel 8 Pro")).toBeTruthy();
+    expect(screen.getByText("无线")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "立即内嵌投屏" })).toBeTruthy();
+
+    // 3. 切至 6 位配对码配对并提交
+    fireEvent.click(screen.getByRole("tab", { name: "配对码" }));
+    fireEvent.change(screen.getByLabelText("配对 IP 与端口"), {
+      target: { value: "192.168.1.25:37841" },
+    });
+    fireEvent.change(screen.getByLabelText("6 位配对码"), {
+      target: { value: "482916" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "配对并连接" }));
+    await waitFor(() =>
+      expect(api.pairAndroidWireless).toHaveBeenCalledWith(
+        "192.168.1.25:37841",
+        "482916",
+        { connectEndpoint: null, customPort: null },
+      ),
+    );
+    expect(readLastWirelessHost()).toBe("192.168.1.25");
+
+    // 4. 切至直连 IP，发现局域网设备并一键连接
+    fireEvent.click(screen.getByRole("tab", { name: "直连 IP" }));
+    expect(await screen.findByText("192.168.1.88:43210")).toBeTruthy();
+    const lanRow = screen
+      .getByText("192.168.1.88:43210")
+      .closest(".dock-wireless-lan-item")!;
+    fireEvent.click(lanRow.querySelector("button")!);
+    await waitFor(() =>
+      expect(api.connectAndroidWireless).toHaveBeenCalledWith(
+        "192.168.1.88:43210",
+        null,
+      ),
+    );
+
+    // 5. 点击无线设备断开按钮精确透传设备所属 adbPort 5038
+    fireEvent.click(screen.getByRole("button", { name: "断开无线连接" }));
+    await waitFor(() =>
+      expect(api.disconnectAndroidWireless).toHaveBeenCalledWith(
+        "192.168.1.25:41235",
+        { devicePort: 5038, customPort: null },
+      ),
+    );
+  });
+
+  it("支持在线 USB 真机一键转无线，且本机无 ADB 时点无线连接会先走带进度条精简安装", async () => {
+    const usbPhone: AndroidDeviceInfo = {
+      serial: "28191FDHNHXRST",
+      state: "device",
+      model: "Pixel 7",
+      product: "panther",
+      displayName: "Pixel 7",
+      isEmulator: false,
+      isWireless: false,
+      ready: true,
+      adbPort: 5038,
+    };
+    const wifiPhone: AndroidDeviceInfo = {
+      serial: "192.168.1.25:5555",
+      state: "device",
+      model: "Pixel 7",
+      product: "panther",
+      displayName: "Pixel 7",
+      isEmulator: false,
+      isWireless: true,
+      ready: true,
+      adbPort: 5038,
+    };
+    vi.mocked(api.listAndroidDevices).mockResolvedValueOnce({
+      adbAvailable: true,
+      adbPath: "/usr/local/bin/adb",
+      adbManaged: false,
+      adbPort: 5038,
+      serverReady: true,
+      devices: [usbPhone],
+    });
+    vi.mocked(api.switchAndroidUsbToWireless).mockResolvedValue({
+      ok: true,
+      endpoint: "192.168.1.25:5555",
+      adbPort: 5038,
+      message:
+        "已切换为无线连接 192.168.1.25:5555，现在可以安全拔掉 USB 线继续调试",
+      connected: true,
+      env: {
+        adbAvailable: true,
+        adbPath: "/usr/local/bin/adb",
+        adbManaged: false,
+        adbPort: 5038,
+        serverReady: true,
+        devices: [usbPhone, wifiPhone],
+      },
+    });
+
+    const { unmount } = render(
+      <WindowDockPickerDialog
+        mode="sideLeft"
+        attachedWindowId={null}
+        onModeChange={vi.fn()}
+        onSelectWindow={vi.fn()}
+        onDetach={vi.fn()}
+        onStartAndroidMirror={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const switchBtn = await screen.findByRole("button", { name: "转无线" });
+    fireEvent.click(switchBtn);
+    await waitFor(() =>
+      expect(api.switchAndroidUsbToWireless).toHaveBeenCalledWith(
+        "28191FDHNHXRST",
+        { adbPort: 5038, customPort: null },
+      ),
+    );
+    expect(
+      await screen.findByText(
+        "已切换为无线连接 192.168.1.25:5555，现在可以安全拔掉 USB 线继续调试",
+      ),
+    ).toBeTruthy();
+    unmount();
+
+    // 本机无 ADB 时点无线连接：先自动安装精简 ADB 再打开无线扫码面板
+    vi.mocked(api.listAndroidDevices).mockResolvedValueOnce({
+      adbAvailable: false,
+      adbPath: null,
+      adbManaged: false,
+      adbPort: 5037,
+      serverReady: false,
+      devices: [],
+    });
+    vi.mocked(api.prepareAndroidMirrorEnv).mockResolvedValueOnce({
+      adbAvailable: true,
+      adbPath: "/app-data/adb/adb",
+      adbManaged: true,
+      adbPort: 5037,
+      serverReady: true,
+      devices: [],
+    });
+    vi.mocked(api.startAndroidWirelessQr).mockResolvedValueOnce({
+      sessionId: "qr-after-install",
+      serviceName: "peek-adb-ready12345",
+      password: "PassWord123456",
+      qrPayload: "WIFI:T:ADB;S:peek-adb-ready12345;P:PassWord123456;;",
+      adbPort: 5037,
+      expiresInSecs: 180,
+    });
+
+    render(
+      <WindowDockPickerDialog
+        mode="sideLeft"
+        attachedWindowId={null}
+        onModeChange={vi.fn()}
+        onSelectWindow={vi.fn()}
+        onDetach={vi.fn()}
+        onStartAndroidMirror={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const wirelessBtn = await screen.findByRole("button", { name: "无线连接" });
+    fireEvent.click(wirelessBtn);
+    expect(
+      await screen.findByRole("img", { name: "Android 无线调试配对二维码" }),
+    ).toBeTruthy();
     expect(api.prepareAndroidMirrorEnv).toHaveBeenCalledOnce();
   });
 
