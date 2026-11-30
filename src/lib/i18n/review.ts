@@ -476,13 +476,17 @@ export const reviewZh = {
   windowDockExternalTab: "外部窗口 0px 贴合（iOS / 任意窗口）",
   androidMirrorDesc:
     "通过 ADB + scrcpy 将 Android 模拟器或真机画面直接嵌入 Peek 主窗口左侧，原生鼠键/中文输入可控，点接口零闪烁、无需辅助功能权限。",
-  androidMirrorNoAdbTitle: "未检测到 Android ADB 工具",
+  androidMirrorNoAdbTitle: "未检测到本机 ADB（可一键精简自动安装）",
   androidMirrorNoAdbDesc:
-    "请先安装 Android Studio / Android SDK Platform-Tools，或通过 Homebrew 执行 brew install android-platform-tools，然后点击「刷新设备」。",
+    "无需下载完整 Platform-Tools：Peek 将仅按需拉取运行 ADB 必需的最小文件（Windows 约 4 MB / macOS 约 8 MB，跳过 fastboot 等冗余工具）与 scrcpy-server-v5.0.1。",
+  androidMirrorAutoInstallBtn: "一键自动安装精简组件",
+  androidMirrorPreinstallServerBtn: "预装投屏组件",
+  androidMirrorInstalling: "正在自动准备精简组件…",
+  androidMirrorAdbSourceSystem: "系统 ADB 已就绪",
+  androidMirrorAdbSourceManaged: "Peek 内置精简 ADB 已就绪",
   androidMirrorFirstDownloadHint:
-    "首次启动将自动从 Genymobile 官方 Release 下载 scrcpy-server-v5.0.1（严格校验 SHA-256，兼容 Android 16/17）并缓存在本地。",
-  androidMirrorServerCachedHint:
-    "已就绪：本地已缓存并验签 scrcpy-server-v5.0.1",
+    "首次启动将自动下载并校验 scrcpy-server-v5.0.1（约 0.7 MB，兼容 Android 16/17），也可点击右侧提前预装。",
+  androidMirrorServerCachedHint: "scrcpy-server-v5.0.1 已缓存就绪",
   androidMirrorRefresh: "刷新设备",
   androidMirrorEmpty: "未检测到在线 Android 模拟器或真机",
   androidMirrorEmptyHint:
@@ -1008,12 +1012,18 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   windowDockExternalTab: "External Window 0px Snap (iOS / Any)",
   androidMirrorDesc:
     "Streams your Android emulator or USB device directly inside Peek via ADB + scrcpy—native mouse, scroll, keyboard & IME paste with zero flicker and no Accessibility permission.",
-  androidMirrorNoAdbTitle: "Android ADB not found",
+  androidMirrorNoAdbTitle:
+    "ADB not found (one-click minimal install available)",
   androidMirrorNoAdbDesc:
-    "Install Android SDK Platform-Tools (or run brew install android-platform-tools on macOS), then click Refresh.",
+    "No full Platform-Tools needed: Peek fetches only the minimal ADB files (Windows ~4 MB / macOS ~8 MB, skipping fastboot/sqlite3) plus verified scrcpy-server-v5.0.1.",
+  androidMirrorAutoInstallBtn: "Auto-install minimal components",
+  androidMirrorPreinstallServerBtn: "Pre-download server",
+  androidMirrorInstalling: "Installing minimal components…",
+  androidMirrorAdbSourceSystem: "System ADB ready",
+  androidMirrorAdbSourceManaged: "Managed minimal ADB ready",
   androidMirrorFirstDownloadHint:
-    "First launch downloads verified scrcpy-server-v5.0.1 (SHA-256 checked, supports Android 16/17) from Genymobile Releases and caches it locally.",
-  androidMirrorServerCachedHint: "Ready: verified scrcpy-server-v5.0.1 cached",
+    "First launch downloads verified scrcpy-server-v5.0.1 (~0.7 MB, supports Android 16/17), or pre-download now.",
+  androidMirrorServerCachedHint: "scrcpy-server-v5.0.1 cached & verified",
   androidMirrorRefresh: "Refresh devices",
   androidMirrorEmpty: "No Android emulators or devices detected",
   androidMirrorEmptyHint:

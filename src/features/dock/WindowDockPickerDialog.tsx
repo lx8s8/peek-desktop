@@ -18,9 +18,11 @@ import {
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/button";
 import { api } from "../../lib/ipc/client";
+import { formatBytes } from "../../lib/preferences";
 import type {
   AndroidDeviceInfo,
   AndroidMirrorEnvironment,
+  AndroidMirrorSetupProgress,
   ExternalWindowInfo,
   WindowDockListResponse,
   WindowDockMode,
@@ -61,7 +63,11 @@ export function WindowDockPickerDialog({
   );
   const [loadingWindows, setLoadingWindows] = useState(false);
   const [loadingAndroid, setLoadingAndroid] = useState(false);
+  const [installingEnv, setInstallingEnv] = useState(false);
+  const [installProgress, setInstallProgress] =
+    useState<AndroidMirrorSetupProgress | null>(null);
   const [startingSerial, setStartingSerial] = useState<string | null>(null);
+  const busyAndroid = installingEnv || Boolean(startingSerial);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [windowData, setWindowData] = useState<WindowDockListResponse | null>(
@@ -109,11 +115,11 @@ export function WindowDockPickerDialog({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !startingSerial) onClose();
+      if (event.key === "Escape" && !busyAndroid) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, startingSerial]);
+  }, [onClose, busyAndroid]);
 
   const filteredWindows = useMemo(() => {
     const list = windowData?.windows ?? [];
@@ -156,8 +162,26 @@ export function WindowDockPickerDialog({
     }
   };
 
+  const handlePrepareAndroidEnv = async () => {
+    if (busyAndroid) return;
+    setInstallingEnv(true);
+    setInstallProgress(null);
+    setError(null);
+    try {
+      const updated = await api.prepareAndroidMirrorEnv((progress) => {
+        setInstallProgress(progress);
+      });
+      setAndroidEnv(updated);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setInstallingEnv(false);
+      setInstallProgress(null);
+    }
+  };
+
   const handleStartMirror = async (device: AndroidDeviceInfo) => {
-    if (!onStartAndroidMirror || startingSerial) return;
+    if (!onStartAndroidMirror || busyAndroid) return;
     setStartingSerial(device.serial);
     setError(null);
     try {
@@ -180,7 +204,7 @@ export function WindowDockPickerDialog({
         if (
           backdropPressedRef.current &&
           event.target === event.currentTarget &&
-          !startingSerial
+          !busyAndroid
         ) {
           onClose();
         }
@@ -206,7 +230,7 @@ export function WindowDockPickerDialog({
             variant="ghost"
             size="icon"
             aria-label={t("dismiss")}
-            disabled={Boolean(startingSerial)}
+            disabled={busyAndroid}
             onClick={onClose}
           >
             <X />
@@ -219,7 +243,7 @@ export function WindowDockPickerDialog({
             role="tab"
             aria-selected={activeTab === "android"}
             className={activeTab === "android" ? "active" : ""}
-            disabled={Boolean(startingSerial)}
+            disabled={busyAndroid}
             onClick={() => {
               setQuery("");
               setError(null);
@@ -234,7 +258,7 @@ export function WindowDockPickerDialog({
             role="tab"
             aria-selected={activeTab === "external"}
             className={activeTab === "external" ? "active" : ""}
-            disabled={Boolean(startingSerial)}
+            disabled={busyAndroid}
             onClick={() => {
               setQuery("");
               setError(null);
@@ -252,19 +276,43 @@ export function WindowDockPickerDialog({
               <div className="dock-mode-bar">
                 <p className="dock-mode-desc">{t("androidMirrorDesc")}</p>
                 {androidEnv?.adbAvailable && (
-                  <p className="dock-mirror-hint">
-                    {androidEnv.serverReady ? (
-                      <>
+                  <div className="dock-mirror-status-row">
+                    <div className="dock-mirror-badges">
+                      <span className="dock-mirror-hint">
                         <CheckCircle2 size={12} aria-hidden="true" />
-                        <span>{t("androidMirrorServerCachedHint")}</span>
-                      </>
-                    ) : (
-                      <>
+                        <span>
+                          {t(
+                            androidEnv.adbManaged
+                              ? "androidMirrorAdbSourceManaged"
+                              : "androidMirrorAdbSourceSystem",
+                          )}
+                        </span>
+                      </span>
+                      <span className="dock-mirror-hint">
+                        {androidEnv.serverReady ? (
+                          <>
+                            <CheckCircle2 size={12} aria-hidden="true" />
+                            <span>{t("androidMirrorServerCachedHint")}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Download size={12} aria-hidden="true" />
+                            <span>{t("androidMirrorFirstDownloadHint")}</span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    {!androidEnv.serverReady && (
+                      <Button
+                        size="sm"
+                        disabled={busyAndroid}
+                        onClick={() => void handlePrepareAndroidEnv()}
+                      >
                         <Download size={12} aria-hidden="true" />
-                        <span>{t("androidMirrorFirstDownloadHint")}</span>
-                      </>
+                        {t("androidMirrorPreinstallServerBtn")}
+                      </Button>
                     )}
-                  </p>
+                  </div>
                 )}
               </div>
 
@@ -274,6 +322,56 @@ export function WindowDockPickerDialog({
                   <div className="dock-permission-text">
                     <strong>{t("androidMirrorNoAdbTitle")}</strong>
                     <span>{t("androidMirrorNoAdbDesc")}</span>
+                  </div>
+                  <div className="dock-permission-actions">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busyAndroid}
+                      onClick={() => void handlePrepareAndroidEnv()}
+                    >
+                      <Download size={12} aria-hidden="true" />
+                      {t("androidMirrorAutoInstallBtn")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {installingEnv && (
+                <div className="dock-mirror-setup-progress" role="status">
+                  <div className="dock-mirror-setup-head">
+                    <span>
+                      <div className="spinner" />
+                      {installProgress?.detail || t("androidMirrorInstalling")}
+                    </span>
+                    {installProgress?.totalBytes ? (
+                      <strong>
+                        {Math.min(
+                          100,
+                          Math.round(
+                            (installProgress.downloadedBytes /
+                              Math.max(1, installProgress.totalBytes)) *
+                              100,
+                          ),
+                        )}
+                        % · {formatBytes(installProgress.downloadedBytes)} /{" "}
+                        {formatBytes(installProgress.totalBytes)}
+                      </strong>
+                    ) : installProgress?.downloadedBytes ? (
+                      <strong>
+                        {formatBytes(installProgress.downloadedBytes)}
+                      </strong>
+                    ) : null}
+                  </div>
+                  <div className="dock-mirror-progress-track">
+                    <div
+                      className="dock-mirror-progress-fill"
+                      style={{
+                        width: installProgress?.totalBytes
+                          ? `${Math.min(100, Math.round((installProgress.downloadedBytes / Math.max(1, installProgress.totalBytes)) * 100))}%`
+                          : "35%",
+                      }}
+                    />
                   </div>
                 </div>
               )}
@@ -300,7 +398,7 @@ export function WindowDockPickerDialog({
                 </label>
                 <Button
                   size="sm"
-                  disabled={loadingAndroid || Boolean(startingSerial)}
+                  disabled={loadingAndroid || busyAndroid}
                   onClick={() => void loadAndroid()}
                 >
                   <RefreshCw size={12} aria-hidden="true" />
@@ -310,7 +408,7 @@ export function WindowDockPickerDialog({
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={Boolean(startingSerial)}
+                    disabled={busyAndroid}
                     onClick={() => {
                       onStopAndroidMirror();
                       onClose();
@@ -348,9 +446,7 @@ export function WindowDockPickerDialog({
                   filteredDevices.map((dev) => {
                     const isActive = activeMirrorSerial === dev.serial;
                     const disabled =
-                      !dev.ready ||
-                      Boolean(startingSerial) ||
-                      !onStartAndroidMirror;
+                      !dev.ready || busyAndroid || !onStartAndroidMirror;
                     return (
                       <button
                         key={dev.serial}

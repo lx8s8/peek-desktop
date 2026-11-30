@@ -25,6 +25,7 @@ vi.mock("../../lib/ipc/client", () => ({
     listExternalWindows: vi.fn(),
     requestWindowDockPermission: vi.fn(),
     listAndroidDevices: vi.fn(),
+    prepareAndroidMirrorEnv: vi.fn(),
   },
 }));
 
@@ -147,6 +148,54 @@ describe("WindowDockPickerDialog", () => {
       expect(onStartAndroidMirror).toHaveBeenCalledWith(androidEmulator),
     );
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("未检测到本机 ADB 时支持一键自动安装精简组件并刷新在线设备", async () => {
+    vi.mocked(api.listAndroidDevices).mockResolvedValue({
+      adbAvailable: false,
+      adbPath: null,
+      adbManaged: false,
+      serverReady: false,
+      devices: [],
+    });
+    vi.mocked(api.prepareAndroidMirrorEnv).mockImplementation(
+      async (onProgress) => {
+        onProgress({
+          stage: "adb",
+          downloadedBytes: 2 * 1024 * 1024,
+          totalBytes: 4 * 1024 * 1024,
+          detail: "正在按需下载精简组件 adb.exe…",
+        });
+        return {
+          adbAvailable: true,
+          adbPath: "/app-data/adb/adb",
+          adbManaged: true,
+          serverReady: true,
+          devices: [androidEmulator],
+        };
+      },
+    );
+
+    render(
+      <WindowDockPickerDialog
+        mode="sideLeft"
+        attachedWindowId={null}
+        onModeChange={vi.fn()}
+        onSelectWindow={vi.fn()}
+        onDetach={vi.fn()}
+        onStartAndroidMirror={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const installBtn = await screen.findByRole("button", {
+      name: "一键自动安装精简组件",
+    });
+    fireEvent.click(installBtn);
+
+    expect(await screen.findByText("Pixel 9 Pro")).toBeTruthy();
+    expect(screen.getByText("Peek 内置精简 ADB 已就绪")).toBeTruthy();
+    expect(api.prepareAndroidMirrorEnv).toHaveBeenCalledOnce();
   });
 
   it("在外部窗口贴合标签展示窗口列表、支持搜索过滤、防误关蒙层、方向切换与选中回调", async () => {

@@ -47,6 +47,7 @@ import type {
   WindowDockStatus,
   AndroidMirrorEnvironment,
   AndroidMirrorSession,
+  AndroidMirrorSetupProgress,
 } from "./types";
 
 export const desktop = isTauri();
@@ -360,9 +361,21 @@ export const api = {
       : Promise.resolve({
           adbAvailable: false,
           adbPath: null,
+          adbManaged: false,
           serverReady: false,
           devices: [],
         }),
+  prepareAndroidMirrorEnv: (
+    onProgress: (progress: AndroidMirrorSetupProgress) => void,
+  ) => {
+    const progress = new Channel<AndroidMirrorSetupProgress>();
+    progress.onmessage = onProgress;
+    return invoke<AndroidMirrorEnvironment>("prepare_android_mirror_env", {
+      progress,
+    }).finally(() => {
+      progress.onmessage = () => {};
+    });
+  },
   startAndroidMirror: (
     serial: string,
     options?: { maxSize?: number; maxFps?: number; bitRate?: number },

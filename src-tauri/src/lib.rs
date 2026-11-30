@@ -129,6 +129,7 @@ pub fn run() {
             commands::detach_external_window,
             commands::window_dock_status,
             commands::list_android_devices,
+            commands::prepare_android_mirror_env,
             commands::start_android_mirror,
             commands::stop_android_mirror,
         ])

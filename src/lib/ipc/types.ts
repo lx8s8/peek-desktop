@@ -158,8 +158,16 @@ export interface AndroidDeviceInfo {
 export interface AndroidMirrorEnvironment {
   adbAvailable: boolean;
   adbPath: string | null;
+  adbManaged?: boolean;
   serverReady: boolean;
   devices: AndroidDeviceInfo[];
+}
+
+export interface AndroidMirrorSetupProgress {
+  stage: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  detail: string;
 }
 
 export interface AndroidMirrorSession {

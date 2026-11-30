@@ -1597,6 +1597,19 @@ pub fn list_android_devices(
 }
 
 #[tauri::command]
+pub async fn prepare_android_mirror_env(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    progress: Channel<crate::mirror::AndroidMirrorSetupProgress>,
+) -> Result<crate::mirror::AndroidMirrorEnvironment> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.prepare_environment(&app, move |item| {
+        let _ = progress.send(item);
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn start_android_mirror(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
