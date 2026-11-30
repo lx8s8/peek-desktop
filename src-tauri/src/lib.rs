@@ -14,6 +14,7 @@ pub mod session;
 pub mod storage;
 pub mod stream;
 pub mod updates;
+pub mod window_dock;
 
 pub fn run() {
     use tauri::{Emitter, Manager};
@@ -42,6 +43,11 @@ pub fn run() {
         .on_menu_event(|app, event| {
             // Stable command IDs outlive menu rebuilds and JS resource disposal.
             let _ = app.emit_to("main", "peek-menu-command", event.id().as_ref());
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                commands::handle_main_window_event(window.app_handle(), event);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::check_updates,
@@ -115,6 +121,12 @@ pub fn run() {
             commands::test_symbolicator_plugin,
             commands::symbolicate_stack,
             commands::clear_symbolicate_cache,
+            commands::list_external_windows,
+            commands::request_window_dock_permission,
+            commands::attach_external_window,
+            commands::sync_external_window,
+            commands::detach_external_window,
+            commands::window_dock_status,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Peek Desktop")

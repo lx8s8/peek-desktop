@@ -420,6 +420,48 @@ export const reviewZh = {
     "已补拉 {{fetched}}/{{total}} 条远端正文（失败 {{failed}}）",
   exportIncludesSpillHint:
     "当前会话包含 {{count}} 条磁盘冷存历史，保存 .peek 或完整归档时将自动合并导出。",
+  windowDockBtn: "停靠窗口",
+  windowDockActiveHint: "已停靠：{{title}}（点击切换或管理）",
+  windowDockTitle: "停靠外部窗口（模拟器协同）",
+  windowDockSubtitle:
+    "选择已打开的模拟器或应用窗口，与抓包界面同屏联动，保留 100% 原生鼠标与键盘操作",
+  windowDockSearchPlaceholder:
+    "搜索窗口标题或应用名（如 Simulator、Emulator、MuMu）…",
+  windowDockRefresh: "刷新列表",
+  windowDockModeSideLeft: "左侧无缝一体",
+  windowDockModeSideRight: "右侧无缝一体",
+  windowDockModeSideDesc:
+    "将模拟器 0px 紧贴于主窗口左/右侧并等高对齐（必要时自动收窄主窗并折叠会话栏腾出空间），点击接口零闪烁、弹窗零遮挡，解除停靠自动还原原位。",
+  windowDockPermissionTitle: "需要授予 macOS 辅助功能权限",
+  windowDockPermissionDesc:
+    "用于将选中的模拟器窗口自动对齐到槽位并跟随移动（不采集屏幕画面、不监听输入）。若刚升级过无证书版本，请在系统设置中移除旧项后重新勾选。",
+  windowDockPermissionGrant: "打开辅助功能设置",
+  windowDockPermissionRecheck: "已授权，重新检测",
+  windowDockEmulatorBadge: "模拟器",
+  windowDockEmpty: "未发现可停靠的可见窗口",
+  windowDockEmptyHint:
+    "请先打开模拟器或其他应用窗口（非最小化），再点击「刷新列表」。",
+  windowDockAttachAction: "选择停靠",
+  windowDockAttachedBadge: "当前已停靠",
+  windowDockDetach: "解除停靠",
+  windowDockRealign: "重新对齐",
+  windowDockSwitch: "切换窗口",
+  windowDockToggleSidebarHide: "折叠会话栏以腾出空间",
+  windowDockToggleSidebarShow: "展开会话栏",
+  windowDockSlotPausedHint:
+    "当前已打开弹窗，目标窗口已临时退居后方，关闭弹窗后自动恢复对齐。",
+  windowDockSlotActiveHint:
+    "外部窗口正覆于此槽位上方，可直接用鼠标和键盘原生操作；若被手动拖走可点此拉回。",
+  windowDockSlotPullBack: "拉回槽位并置顶",
+  windowDockSlotResizeHint: "拖动右侧分隔线可调槽位宽度（{{width}} px）",
+  windowDockAttachedNotice: "已停靠外部窗口「{{title}}」",
+  windowDockDetachedNotice: "已解除窗口停靠并恢复原位置",
+  windowDockLostNotice: "所停靠的外部窗口已关闭，已自动解除绑定",
+  windowDockPaletteAttach: "停靠 / 切换外部模拟器窗口",
+  windowDockPaletteDetach: "解除当前停靠的外部窗口",
+  toggleSidebarHide: "隐藏会话栏 (⌘/Ctrl+B)",
+  toggleSidebarShow: "显示会话栏 (⌘/Ctrl+B)",
+  paletteToggleSidebar: "切换左侧会话栏显示 / 隐藏",
 };
 export const reviewEn: Record<keyof typeof reviewZh, string> = {
   diagnosticsLive: "Diagnostics online",
@@ -857,4 +899,48 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
     "Fetched {{fetched}}/{{total}} remote bodies ({{failed}} failed)",
   exportIncludesSpillHint:
     "This session has {{count}} spilled entries on disk; saving .peek or archive will merge them automatically.",
+  windowDockBtn: "Dock Window",
+  windowDockActiveHint: "Docked: {{title}} (click to switch or manage)",
+  windowDockTitle: "Dock External Window (Simulator Companion)",
+  windowDockSubtitle:
+    "Attach an open simulator or app window alongside traffic inspection with native mouse & keyboard control",
+  windowDockSearchPlaceholder:
+    "Filter by window title or app (e.g. Simulator, Emulator, MuMu)…",
+  windowDockRefresh: "Refresh",
+  windowDockModeSideLeft: "Seamless Left",
+  windowDockModeSideRight: "Seamless Right",
+  windowDockModeSideDesc:
+    "Snaps the chosen window flush (0 px) beside Peek at matching height—automatically makes room and collapses the sidebar if needed, with zero flicker and zero dialog overlap.",
+  windowDockPermissionTitle: "macOS Accessibility permission required",
+  windowDockPermissionDesc:
+    "Needed only to move and align the chosen window with Peek (no screen capture or keystroke logging). After updating an unsigned build, re-enable Peek Desktop in Accessibility.",
+  windowDockPermissionGrant: "Open Accessibility Settings",
+  windowDockPermissionRecheck: "Recheck",
+  windowDockEmulatorBadge: "Emulator",
+  windowDockEmpty: "No visible windows available to dock",
+  windowDockEmptyHint:
+    "Open your simulator or target app window (not minimized), then click Refresh.",
+  windowDockAttachAction: "Dock",
+  windowDockAttachedBadge: "Docked",
+  windowDockDetach: "Undock",
+  windowDockRealign: "Re-align",
+  windowDockSwitch: "Switch window",
+  windowDockToggleSidebarHide: "Collapse sessions sidebar",
+  windowDockToggleSidebarShow: "Show sessions sidebar",
+  windowDockSlotPausedHint:
+    "Paused while a dialog is open so nothing is covered. Will automatically restore once closed.",
+  windowDockSlotActiveHint:
+    "Target window is synced over this slot with native mouse/keyboard input. Click below if you dragged it away.",
+  windowDockSlotPullBack: "Bring back & align",
+  windowDockSlotResizeHint: "Drag right edge to resize slot ({{width}} px)",
+  windowDockAttachedNotice: 'Docked external window "{{title}}"',
+  windowDockDetachedNotice:
+    "Undocked window and restored its original position",
+  windowDockLostNotice:
+    "Docked external window was closed and automatically unbound",
+  windowDockPaletteAttach: "Dock / switch external simulator window",
+  windowDockPaletteDetach: "Undock current external window",
+  toggleSidebarHide: "Hide sessions sidebar (⌘/Ctrl+B)",
+  toggleSidebarShow: "Show sessions sidebar (⌘/Ctrl+B)",
+  paletteToggleSidebar: "Toggle sessions sidebar visibility",
 };

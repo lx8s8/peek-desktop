@@ -1,4 +1,9 @@
-import type { BizErrorRule, Filter, RequestStatusFilter } from "./ipc/types";
+import type {
+  BizErrorRule,
+  Filter,
+  RequestStatusFilter,
+  WindowDockMode,
+} from "./ipc/types";
 
 export function readPreference(key: string, fallback: string): string {
   try {
@@ -406,4 +411,52 @@ export function readUpdatePrefs(): UpdatePrefs {
 /** 持久化保存自动检测更新偏好。 */
 export function writeUpdatePrefs(prefs: UpdatePrefs) {
   writePreference(UPDATE_PREFS_KEY, JSON.stringify(prefs));
+}
+
+export interface WindowDockPrefs {
+  mode: WindowDockMode;
+  collapseSidebar: boolean;
+}
+
+export const DEFAULT_WINDOW_DOCK_PREFS: WindowDockPrefs = {
+  mode: "sideLeft",
+  collapseSidebar: true,
+};
+
+const WINDOW_DOCK_PREFS_KEY = "windowDockPrefs";
+const SIDEBAR_COLLAPSED_KEY = "sidebarCollapsed";
+
+/** 读取全局左侧会话栏是否手动折叠的偏好。 */
+export function readSidebarCollapsed(): boolean {
+  return readPreference(SIDEBAR_COLLAPSED_KEY, "0") === "1";
+}
+
+/** 持久化保存全局左侧会话栏折叠状态。 */
+export function writeSidebarCollapsed(collapsed: boolean) {
+  writePreference(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+}
+
+/** 读取持久化保存的外部窗口贴合方向与会话栏自动折叠偏好。 */
+export function readWindowDockPrefs(): WindowDockPrefs {
+  try {
+    const raw = readPreference(WINDOW_DOCK_PREFS_KEY, "");
+    if (!raw) return { ...DEFAULT_WINDOW_DOCK_PREFS };
+    const parsed = JSON.parse(raw) as Partial<WindowDockPrefs>;
+    const mode: WindowDockMode =
+      parsed.mode === "sideRight" ? "sideRight" : "sideLeft";
+    return {
+      mode,
+      collapseSidebar:
+        typeof parsed.collapseSidebar === "boolean"
+          ? parsed.collapseSidebar
+          : DEFAULT_WINDOW_DOCK_PREFS.collapseSidebar,
+    };
+  } catch {
+    return { ...DEFAULT_WINDOW_DOCK_PREFS };
+  }
+}
+
+/** 持久化保存外部窗口贴合偏好。 */
+export function writeWindowDockPrefs(prefs: WindowDockPrefs) {
+  writePreference(WINDOW_DOCK_PREFS_KEY, JSON.stringify(prefs));
 }

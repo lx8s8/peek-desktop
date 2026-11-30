@@ -7,7 +7,9 @@ import {
   FileStack,
   FolderOpen,
   Monitor,
+  PanelLeftClose,
   Pencil,
+  PictureInPicture2,
   Trash2,
   X,
 } from "lucide-react";
@@ -45,6 +47,9 @@ export interface SessionSidebarProps {
   ) => void;
   onCloseDiagnostic: (runId: string) => void;
   onEditDeviceAlias: (deviceId: string, reportedName: string) => void;
+  dockAttached?: boolean;
+  onOpenWindowDock?: () => void;
+  onCollapseSidebar?: () => void;
   onSessionContextMenu: (
     sessionId: string,
     event: MouseEvent<HTMLElement>,
@@ -72,6 +77,9 @@ export function SessionSidebar({
   onCloseDeviceOfflineRuns,
   onCloseDiagnostic,
   onEditDeviceAlias,
+  dockAttached = false,
+  onOpenWindowDock,
+  onCollapseSidebar,
   onSessionContextMenu,
   onIndependentContextMenu,
 }: SessionSidebarProps) {
@@ -186,8 +194,38 @@ export function SessionSidebar({
   return (
     <nav className="sidebar" aria-label={t("sessions")}>
       <div className="sidebar-heading">
-        {t("sessions")}
-        <span>{sessions.length}</span>
+        <span className="sidebar-heading-title">
+          {t("sessions")}
+          <span className="sidebar-count-pill">{sessions.length}</span>
+        </span>
+        <span className="sidebar-heading-actions">
+          {desktop && onOpenWindowDock && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={
+                dockAttached ? "sidebar-dock-btn is-active" : "sidebar-dock-btn"
+              }
+              title={t("windowDockTitle")}
+              aria-label={t("windowDockBtn")}
+              onClick={onOpenWindowDock}
+            >
+              <PictureInPicture2 size={13} aria-hidden="true" />
+            </Button>
+          )}
+          {onCollapseSidebar && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="sidebar-dock-btn"
+              title={t("toggleSidebarHide")}
+              aria-label={t("toggleSidebarHide")}
+              onClick={onCollapseSidebar}
+            >
+              <PanelLeftClose size={13} aria-hidden="true" />
+            </Button>
+          )}
+        </span>
       </div>
 
       <div className="sidebar-section-title">

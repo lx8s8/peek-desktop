@@ -28,17 +28,30 @@ import {
   HardDrive,
   Eraser,
   Moon,
+  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRight,
+  PictureInPicture2,
   Puzzle,
   Radio,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
   SlidersHorizontal,
   Sun,
   Terminal,
+  Unlink,
   X,
 } from "lucide-react";
-import { Group, Panel, Separator, type Layout } from "react-resizable-panels";
+import {
+  Group,
+  Panel,
+  Separator,
+  type Layout,
+  type PanelImperativeHandle,
+} from "react-resizable-panels";
 import { useTranslation } from "react-i18next";
 import { Button } from "./components/ui/button";
 import { FileTools } from "./features/files/FileTools";
@@ -99,6 +112,7 @@ import { api, desktop } from "./lib/ipc/client";
 import type {
   BizErrorRule,
   EntryRow,
+  ExternalWindowInfo,
   Filter,
   ImportProgress,
   ParsedPluginPreview,
@@ -110,6 +124,8 @@ import type {
   SortDirection,
   TimeRange,
   TimelineRow,
+  WindowDockMode,
+  WindowDockStatus,
 } from "./lib/ipc/types";
 import {
   formatBytes,
@@ -119,14 +135,19 @@ import {
   readGlobalNoiseConfig,
   readListenerPrefs,
   readPreference,
+  readSidebarCollapsed,
+  readWindowDockPrefs,
   resolveDeviceDisplay,
   writeBizErrorRule,
   writeDeviceAlias,
   writeFilterPresets,
   writeGlobalNoiseConfig,
   writePreference,
+  writeSidebarCollapsed,
+  writeWindowDockPrefs,
   type GlobalNoiseConfig,
   type NetworkFilterPreset,
+  type WindowDockPrefs,
 } from "./lib/preferences";
 import "./lib/i18n";
 import "./App.css";
@@ -165,6 +186,11 @@ const LazyNetworkRulesDialog = lazy(() =>
 const LazyCommandPalette = lazy(() =>
   import("./features/command/CommandPalette").then((m) => ({
     default: m.CommandPalette,
+  })),
+);
+const LazyWindowDockPickerDialog = lazy(() =>
+  import("./features/dock/WindowDockPickerDialog").then((m) => ({
+    default: m.WindowDockPickerDialog,
   })),
 );
 
@@ -320,6 +346,15 @@ export default function App() {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [dockPickerOpen, setDockPickerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    readSidebarCollapsed(),
+  );
+  const [dockPrefs, setDockPrefs] = useState<WindowDockPrefs>(() =>
+    readWindowDockPrefs(),
+  );
+  const [dockStatus, setDockStatus] = useState<WindowDockStatus | null>(null);
+  const sidebarPanelRef = useRef<PanelImperativeHandle | null>(null);
   const [openUpdateNonce, setOpenUpdateNonce] = useState(0);
   const autoStartAttempted = useRef(false);
   const {
@@ -716,6 +751,145 @@ export default function App() {
     [refresh, reportError, t],
   );
   const draggingFiles = useFileDrop((paths) => void openDroppedFiles(paths));
+
+  // 停靠外部窗口时遵循 dockPrefs.collapseSidebar（默认自动收起会话栏腾出空间），未停靠时遵循全局折叠偏好
+  const dockAttached = Boolean(dockStatus?.attached && dockStatus.window);
+  const effectiveSidebarCollapsed = dockAttached
+    ? dockPrefs.collapseSidebar
+    : sidebarCollapsed;
+
+  useEffect(() => {
+    const panel = sidebarPanelRef.current;
+    if (!panel) return;
+    if (effectiveSidebarCollapsed) {
+      if (!panel.isCollapsed()) panel.collapse();
+    } else if (panel.isCollapsed()) {
+      panel.expand();
+    }
+  }, [effectiveSidebarCollapsed]);
+
+  // 轻量存活巡检：外部模拟器被用户手动关闭时自动优雅解绑并还原会话栏
+  useEffect(() => {
+    if (!desktop || !dockAttached) return;
+    const timer = window.setInterval(() => {
+      void api
+        .windowDockStatus()
+        .then((status) => {
+          if (!status.attached) {
+            setDockStatus(null);
+            if (status.lost) {
+              setNotice({ text: t("windowDockLostNotice"), error: false });
+            }
+          }
+        })
+        .catch(() => {});
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [dockAttached, t]);
+
+  const updateDockPrefs = useCallback(
+    (updater: (prev: WindowDockPrefs) => WindowDockPrefs) => {
+      setDockPrefs((prev) => {
+        const next = updater(prev);
+        writeWindowDockPrefs(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleToggleSidebar = useCallback(() => {
+    if (dockAttached) {
+      updateDockPrefs((prev) => ({
+        ...prev,
+        collapseSidebar: !prev.collapseSidebar,
+      }));
+      return;
+    }
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      writeSidebarCollapsed(next);
+      return next;
+    });
+  }, [dockAttached, updateDockPrefs]);
+
+  // ⌘/Ctrl + B 快捷切换左侧会话栏显隐（与主流 IDE / 调试工具一致）
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "b" &&
+        !isTextInputElement(event.target)
+      ) {
+        event.preventDefault();
+        handleToggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleToggleSidebar]);
+
+  const handleDockSelectWindow = useCallback(
+    async (win: ExternalWindowInfo, mode: WindowDockMode) => {
+      updateDockPrefs((prev) => ({ ...prev, mode }));
+      try {
+        const next = await api.attachExternalWindow(win.id, mode);
+        setDockStatus(next.attached ? next : null);
+        const title =
+          win.title && win.title !== win.appName ? win.title : win.appName;
+        setNotice({
+          text: t("windowDockAttachedNotice", { title }),
+          error: false,
+        });
+      } catch (error) {
+        setDockStatus(null);
+        reportError(String(error));
+      }
+    },
+    [reportError, t, updateDockPrefs],
+  );
+
+  const handleDockModeChange = useCallback(
+    (mode: WindowDockMode) => {
+      updateDockPrefs((prev) => ({ ...prev, mode }));
+      if (!desktop || !dockAttached) return;
+      void api
+        .syncExternalWindow(mode, true)
+        .then((next) => setDockStatus(next.attached ? next : null))
+        .catch((error) => reportError(String(error)));
+    },
+    [dockAttached, reportError, updateDockPrefs],
+  );
+
+  const handleDockRealign = useCallback(() => {
+    if (!desktop || !dockAttached) return;
+    void api
+      .syncExternalWindow(dockPrefs.mode, true)
+      .then((next) => {
+        if (next.lost || !next.attached) {
+          setDockStatus(null);
+          if (next.lost) {
+            setNotice({ text: t("windowDockLostNotice"), error: false });
+          }
+        } else {
+          setDockStatus(next);
+        }
+      })
+      .catch((error) => reportError(String(error)));
+  }, [dockAttached, dockPrefs.mode, reportError, t]);
+
+  const handleDockDetach = useCallback(async () => {
+    if (!desktop) return;
+    try {
+      await api.detachExternalWindow(true);
+      setDockStatus(null);
+      setNotice({ text: t("windowDockDetachedNotice"), error: false });
+    } catch (error) {
+      reportError(String(error));
+    }
+  }, [reportError, t]);
 
   const handleTogglePin = async (entry: EntryRow) => {
     if (!active) return;
@@ -1305,6 +1479,34 @@ export default function App() {
         run: () => commands.dispatch("session.archive"),
       },
       {
+        id: "cmd:toggle-sidebar",
+        group: t("paletteGroupViews"),
+        title: t("paletteToggleSidebar"),
+        shortcut: "⌘B",
+        keywords: "sidebar sessions collapse hide 会话 折叠 隐藏",
+        run: handleToggleSidebar,
+      },
+      {
+        id: "cmd:window-dock",
+        group: t("paletteGroupActions"),
+        title: t("windowDockPaletteAttach"),
+        keywords: "dock window simulator emulator attach 停靠 模拟器 窗口",
+        disabled: !desktop,
+        run: () => setDockPickerOpen(true),
+      },
+      ...(dockAttached
+        ? [
+            {
+              id: "cmd:window-undock",
+              group: t("paletteGroupActions"),
+              title: t("windowDockPaletteDetach"),
+              keywords: "undock detach window 解除 停靠",
+              disabled: !desktop,
+              run: () => void handleDockDetach(),
+            },
+          ]
+        : []),
+      {
         id: "cmd:plugins",
         group: t("paletteGroupActions"),
         title: t("pluginsTitle"),
@@ -1339,6 +1541,9 @@ export default function App() {
     remote.listening,
     busy,
     saving,
+    dockAttached,
+    handleDockDetach,
+    handleToggleSidebar,
   ]);
 
   return (
@@ -1352,6 +1557,33 @@ export default function App() {
             Peek<span className="brand-desktop"> Desktop</span>
           </span>
         </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          className={
+            effectiveSidebarCollapsed
+              ? "sidebar-toggle-btn is-collapsed"
+              : "sidebar-toggle-btn"
+          }
+          title={t(
+            effectiveSidebarCollapsed
+              ? "toggleSidebarShow"
+              : "toggleSidebarHide",
+          )}
+          aria-label={t(
+            effectiveSidebarCollapsed
+              ? "toggleSidebarShow"
+              : "toggleSidebarHide",
+          )}
+          aria-pressed={!effectiveSidebarCollapsed}
+          onClick={handleToggleSidebar}
+        >
+          {effectiveSidebarCollapsed ? (
+            <PanelLeftOpen size={15} aria-hidden="true" />
+          ) : (
+            <PanelLeftClose size={15} aria-hidden="true" />
+          )}
+        </Button>
         <div className="toolbar-divider" />
         <Button
           variant="primary"
@@ -1417,6 +1649,87 @@ export default function App() {
           {t(remote.listening ? "listening" : "offline")}
         </span>
         <div className="toolbar-end">
+          {desktop && (
+            <div className="dock-toolbar-group">
+              <Button
+                variant="ghost"
+                className={
+                  dockAttached
+                    ? "dock-toolbar-btn is-active"
+                    : "dock-toolbar-btn"
+                }
+                onClick={() => setDockPickerOpen(true)}
+                title={
+                  dockAttached && dockStatus?.window
+                    ? t("windowDockActiveHint", {
+                        title:
+                          dockStatus.window.title || dockStatus.window.appName,
+                      })
+                    : t("windowDockTitle")
+                }
+              >
+                {dockAttached ? (
+                  <span className="live-dot is-online" aria-hidden="true" />
+                ) : (
+                  <PictureInPicture2 size={14} aria-hidden="true" />
+                )}
+                <span className="dock-toolbar-label">
+                  {dockAttached && dockStatus?.window
+                    ? dockStatus.window.title || dockStatus.window.appName
+                    : t("windowDockBtn")}
+                </span>
+              </Button>
+              {dockAttached && (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title={t(
+                      dockPrefs.mode === "sideLeft"
+                        ? "windowDockModeSideRight"
+                        : "windowDockModeSideLeft",
+                    )}
+                    aria-label={t(
+                      dockPrefs.mode === "sideLeft"
+                        ? "windowDockModeSideRight"
+                        : "windowDockModeSideLeft",
+                    )}
+                    onClick={() =>
+                      handleDockModeChange(
+                        dockPrefs.mode === "sideLeft"
+                          ? "sideRight"
+                          : "sideLeft",
+                      )
+                    }
+                  >
+                    {dockPrefs.mode === "sideLeft" ? (
+                      <PanelRight size={13} aria-hidden="true" />
+                    ) : (
+                      <PanelLeft size={13} aria-hidden="true" />
+                    )}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title={t("windowDockRealign")}
+                    aria-label={t("windowDockRealign")}
+                    onClick={handleDockRealign}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title={t("windowDockDetach")}
+                    aria-label={t("windowDockDetach")}
+                    onClick={() => void handleDockDetach()}
+                  >
+                    <Unlink size={12} aria-hidden="true" />
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
           <Button
             variant="ghost"
             onClick={() => setPaletteOpen(true)}
@@ -1544,404 +1857,489 @@ export default function App() {
         </div>
       )}
       {!desktop && <div className="browser-notice">{t("browser")}</div>}
-      <Group
-        orientation="horizontal"
-        className="panels"
-        defaultLayout={layout}
-        onLayoutChanged={(value, meta) => {
-          if (meta.isUserInteraction)
-            writePreference(
-              "layout",
-              JSON.stringify(meta.requestedLayout ?? value),
-            );
-        }}
-      >
-        <Panel id="sidebar" defaultSize="17%" minSize={180} maxSize="28%">
-          <SessionSidebar
-            sessions={sessions}
-            remote={remote}
-            activeId={activeId}
-            independentId={independent}
-            deviceAliases={deviceAliases}
-            desktop={desktop}
-            busy={busy}
-            saving={saving}
-            onSelectSession={(sessionId) => {
-              setIndependent(null);
-              setActiveId(sessionId);
-            }}
-            onSelectIndependent={(runId) => {
-              setIndependent(runId);
-            }}
-            onOpenFile={() => commands.dispatch("session.open")}
-            onCloseSession={(sessionId) => void close(sessionId)}
-            onCloseDeviceOfflineRuns={(deviceId, displayName) =>
-              void closeDeviceOfflineRuns(deviceId, displayName)
-            }
-            onCloseDiagnostic={(runId) =>
-              void api
-                .closeDiagnostic(runId)
-                .then(refresh)
-                .catch((error) => reportError(String(error)))
-            }
-            onEditDeviceAlias={(deviceId, reportedName) =>
-              setAliasTarget({ deviceId, reportedName })
-            }
-            onSessionContextMenu={(sessionId, event) => {
-              setIndependent(null);
-              setActiveId(sessionId);
-              sessionContextMenu(event);
-            }}
-            onIndependentContextMenu={(runId, event) => {
-              setIndependent(runId);
-              sessionContextMenu(event);
-            }}
-          />
-        </Panel>
-        <Separator className="panel-separator" />
-        <Panel id="console" defaultSize="49%" minSize={360}>
-          <section
-            className="console"
-            onKeyDown={(event) => {
-              // 网络视图聚焦时支持 ⌘/Ctrl + L 快捷软清屏（不丢数据，随时可切回）
-              if (
-                currentTab === "network" &&
-                active &&
-                (event.metaKey || event.ctrlKey) &&
-                !event.shiftKey &&
-                !event.altKey &&
-                event.key.toLowerCase() === "l" &&
-                !isTextInputElement(event.target)
-              ) {
-                event.preventDefault();
-                handleClearNetwork();
-              }
-            }}
+      <div className="workspace-body">
+        <Group
+          orientation="horizontal"
+          className="panels"
+          defaultLayout={layout}
+          onLayoutChanged={(value, meta) => {
+            if (meta.isUserInteraction)
+              writePreference(
+                "layout",
+                JSON.stringify(meta.requestedLayout ?? value),
+              );
+          }}
+        >
+          <Panel
+            id="sidebar"
+            defaultSize="17%"
+            minSize={180}
+            maxSize="28%"
+            collapsible
+            collapsedSize={0}
+            panelRef={sidebarPanelRef}
           >
-            {independentRun || active ? (
-              <>
-                <div className="console-bar">
-                  <div className="live-tabs segmented">
-                    {(independentRun
-                      ? (["logs", "exceptions", "timeline", "stream"] as const)
-                      : active?.deviceId || runs.length
+            <SessionSidebar
+              sessions={sessions}
+              remote={remote}
+              activeId={activeId}
+              independentId={independent}
+              deviceAliases={deviceAliases}
+              desktop={desktop}
+              busy={busy}
+              saving={saving}
+              dockAttached={dockAttached}
+              onOpenWindowDock={() => setDockPickerOpen(true)}
+              onCollapseSidebar={handleToggleSidebar}
+              onSelectSession={(sessionId) => {
+                setIndependent(null);
+                setActiveId(sessionId);
+              }}
+              onSelectIndependent={(runId) => {
+                setIndependent(runId);
+              }}
+              onOpenFile={() => commands.dispatch("session.open")}
+              onCloseSession={(sessionId) => void close(sessionId)}
+              onCloseDeviceOfflineRuns={(deviceId, displayName) =>
+                void closeDeviceOfflineRuns(deviceId, displayName)
+              }
+              onCloseDiagnostic={(runId) =>
+                void api
+                  .closeDiagnostic(runId)
+                  .then(refresh)
+                  .catch((error) => reportError(String(error)))
+              }
+              onEditDeviceAlias={(deviceId, reportedName) =>
+                setAliasTarget({ deviceId, reportedName })
+              }
+              onSessionContextMenu={(sessionId, event) => {
+                setIndependent(null);
+                setActiveId(sessionId);
+                sessionContextMenu(event);
+              }}
+              onIndependentContextMenu={(runId, event) => {
+                setIndependent(runId);
+                sessionContextMenu(event);
+              }}
+            />
+          </Panel>
+          <Separator
+            className={
+              effectiveSidebarCollapsed
+                ? "panel-separator is-collapsed"
+                : "panel-separator"
+            }
+          />
+          <Panel id="console" defaultSize="49%" minSize={360}>
+            <section
+              className="console"
+              onKeyDown={(event) => {
+                // 网络视图聚焦时支持 ⌘/Ctrl + L 快捷软清屏（不丢数据，随时可切回）
+                if (
+                  currentTab === "network" &&
+                  active &&
+                  (event.metaKey || event.ctrlKey) &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  event.key.toLowerCase() === "l" &&
+                  !isTextInputElement(event.target)
+                ) {
+                  event.preventDefault();
+                  handleClearNetwork();
+                }
+              }}
+            >
+              {independentRun || active ? (
+                <>
+                  <div className="console-bar">
+                    <div className="live-tabs segmented">
+                      {(independentRun
                         ? ([
-                            "network",
                             "logs",
                             "exceptions",
                             "timeline",
                             "stream",
                           ] as const)
-                        : (["network", "timeline", "stream"] as const)
-                    ).map((tab) => (
-                      <button
-                        key={tab}
-                        className={currentTab === tab ? "active" : ""}
-                        aria-pressed={currentTab === tab}
-                        onClick={() =>
-                          commands.dispatch(`view.${tab}` as CommandId)
-                        }
-                      >
-                        {tab === "stream" && <Terminal size={12} />}
-                        {t(tab)}
-                        {tab === "logs"
-                          ? ` (${independentRun?.count ?? runs.reduce((total, run) => total + run.count, 0)})`
-                          : ""}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="console-bar-meta">
-                    {active && (
-                      <span
-                        className="muted filename"
-                        title={activeSessionLabel}
-                      >
-                        {activeSessionLabel}
-                      </span>
-                    )}
-                    <TimeRangeBar
-                      range={view.range}
-                      onChange={(range) => updateView({ range })}
-                    />
-                  </div>
-                </div>
-                {currentTab === "stream" ? (
-                  <ConsoleStream
-                    key={scopeId}
-                    scope={{
-                      kind: independentRun ? "diagnostic" : "network",
-                      id: scopeId!,
-                    }}
-                    live={!!active?.deviceId && !!active?.online}
-                    range={view.range}
-                    view={view.stream}
-                    selected={view.streamSelected}
-                    locateEntry={streamLocate}
-                    onLocateHandled={() => setStreamLocate(null)}
-                    version={`${active?.version ?? 0}:${(independentRun
-                      ? [independentRun]
-                      : runs
-                    )
-                      .map((run) => `${run.id}:${run.version}`)
-                      .sort()
-                      .join(",")}`}
-                    onViewChange={(update) =>
-                      updateView({ stream: { ...view.stream, ...update } })
-                    }
-                    onSelect={(selection) => void selectStream(selection)}
-                    onQuickSymbolicate={(selection) => {
-                      void selectStream(selection);
-                      if (!pluginSnapshot.plugins.some((p) => p.enabled)) {
-                        setPendingPluginPreview(null);
-                        setPluginsOpen(true);
-                      } else {
-                        setSymbolicateNonce((n) => n + 1);
-                      }
-                    }}
-                    onError={reportError}
-                  />
-                ) : currentTab === "timeline" ? (
-                  <TimelineTable
-                    key={scopeId}
-                    scope={{
-                      kind: independentRun ? "diagnostic" : "network",
-                      id: scopeId!,
-                    }}
-                    range={view.range}
-                    view={view.timeline}
-                    selected={view.timelineSelected}
-                    networkOnly={!!active?.deviceId && !runs.length}
-                    version={`${active?.version ?? 0}:${(independentRun
-                      ? [independentRun]
-                      : runs
-                    )
-                      .map((run) => `${run.id}:${run.version}`)
-                      .sort()
-                      .join(",")}`}
-                    onViewChange={(update) =>
-                      updateView({ timeline: { ...view.timeline, ...update } })
-                    }
-                    onSelect={(row) => void selectTimeline(row)}
-                    onError={reportError}
-                  />
-                ) : currentTab !== "network" ? (
-                  <DiagnosticsTable
-                    key={`${scopeId}:${currentTab}`}
-                    runs={independentRun ? [independentRun] : runs}
-                    exceptions={currentTab === "exceptions"}
-                    selected={diagnostic.selected}
-                    selection={diagnostic.selection}
-                    view={diagnostic.view}
-                    range={view.range}
-                    onViewChange={changeDiagnosticView}
-                    onSelect={(selected, selection) =>
-                      changeDiagnostic({ selected, selection })
-                    }
-                    onError={reportError}
-                  />
-                ) : active ? (
-                  <>
-                    <div className="filter-toolbar">
-                      <label className="search-field">
-                        <Search size={14} />
-                        <input
-                          ref={searchInput}
-                          data-search
-                          aria-label={t("search")}
-                          placeholder={t("search")}
-                          value={view.search}
-                          onChange={(event) =>
-                            updateView({
-                              search: event.target.value,
-                              selected: null,
-                            })
-                          }
-                        />
-                        {view.search && (
-                          <button
-                            type="button"
-                            aria-label={t("dismiss")}
-                            onClick={() =>
-                              updateView({ search: "", selected: null })
-                            }
-                          >
-                            <X size={13} />
-                          </button>
-                        )}
+                        : active?.deviceId || runs.length
+                          ? ([
+                              "network",
+                              "logs",
+                              "exceptions",
+                              "timeline",
+                              "stream",
+                            ] as const)
+                          : (["network", "timeline", "stream"] as const)
+                      ).map((tab) => (
                         <button
-                          type="button"
-                          className={`search-body-toggle${view.searchBody ? " active" : ""}`}
-                          aria-pressed={view.searchBody}
-                          title={t("searchBodyHint")}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            updateView({
-                              searchBody: !view.searchBody,
-                              selected: null,
-                            });
-                          }}
+                          key={tab}
+                          className={currentTab === tab ? "active" : ""}
+                          aria-pressed={currentTab === tab}
+                          onClick={() =>
+                            commands.dispatch(`view.${tab}` as CommandId)
+                          }
                         >
-                          <FileSearch size={12} />
-                          <span>{t("searchBodyToggle")}</span>
+                          {tab === "stream" && <Terminal size={12} />}
+                          {t(tab)}
+                          {tab === "logs"
+                            ? ` (${independentRun?.count ?? runs.reduce((total, run) => total + run.count, 0)})`
+                            : ""}
                         </button>
-                      </label>
-                      <div className="filter-row">
-                        <div className="filter-row-left">
-                          <div className="segmented">
-                            {(
-                              ["all", "errors", "pending", "pinned"] as Filter[]
-                            ).map((filter) => (
-                              <button
-                                key={filter}
-                                aria-pressed={view.filter === filter}
-                                className={
-                                  view.filter === filter ? "active" : ""
-                                }
-                                onClick={() =>
-                                  updateView({ filter, selected: null })
-                                }
-                              >
-                                {t(filter)}
-                              </button>
-                            ))}
-                          </div>
-                          <select
-                            className={`filter-select${view.methodFilter ? " is-active" : ""}`}
-                            aria-label={t("method")}
-                            value={view.methodFilter ?? ""}
+                      ))}
+                    </div>
+                    <div className="console-bar-meta">
+                      {active && (
+                        <span
+                          className="muted filename"
+                          title={activeSessionLabel}
+                        >
+                          {activeSessionLabel}
+                        </span>
+                      )}
+                      <TimeRangeBar
+                        range={view.range}
+                        onChange={(range) => updateView({ range })}
+                      />
+                    </div>
+                  </div>
+                  {currentTab === "stream" ? (
+                    <ConsoleStream
+                      key={scopeId}
+                      scope={{
+                        kind: independentRun ? "diagnostic" : "network",
+                        id: scopeId!,
+                      }}
+                      live={!!active?.deviceId && !!active?.online}
+                      range={view.range}
+                      view={view.stream}
+                      selected={view.streamSelected}
+                      locateEntry={streamLocate}
+                      onLocateHandled={() => setStreamLocate(null)}
+                      version={`${active?.version ?? 0}:${(independentRun
+                        ? [independentRun]
+                        : runs
+                      )
+                        .map((run) => `${run.id}:${run.version}`)
+                        .sort()
+                        .join(",")}`}
+                      onViewChange={(update) =>
+                        updateView({ stream: { ...view.stream, ...update } })
+                      }
+                      onSelect={(selection) => void selectStream(selection)}
+                      onQuickSymbolicate={(selection) => {
+                        void selectStream(selection);
+                        if (!pluginSnapshot.plugins.some((p) => p.enabled)) {
+                          setPendingPluginPreview(null);
+                          setPluginsOpen(true);
+                        } else {
+                          setSymbolicateNonce((n) => n + 1);
+                        }
+                      }}
+                      onError={reportError}
+                    />
+                  ) : currentTab === "timeline" ? (
+                    <TimelineTable
+                      key={scopeId}
+                      scope={{
+                        kind: independentRun ? "diagnostic" : "network",
+                        id: scopeId!,
+                      }}
+                      range={view.range}
+                      view={view.timeline}
+                      selected={view.timelineSelected}
+                      networkOnly={!!active?.deviceId && !runs.length}
+                      version={`${active?.version ?? 0}:${(independentRun
+                        ? [independentRun]
+                        : runs
+                      )
+                        .map((run) => `${run.id}:${run.version}`)
+                        .sort()
+                        .join(",")}`}
+                      onViewChange={(update) =>
+                        updateView({
+                          timeline: { ...view.timeline, ...update },
+                        })
+                      }
+                      onSelect={(row) => void selectTimeline(row)}
+                      onError={reportError}
+                    />
+                  ) : currentTab !== "network" ? (
+                    <DiagnosticsTable
+                      key={`${scopeId}:${currentTab}`}
+                      runs={independentRun ? [independentRun] : runs}
+                      exceptions={currentTab === "exceptions"}
+                      selected={diagnostic.selected}
+                      selection={diagnostic.selection}
+                      view={diagnostic.view}
+                      range={view.range}
+                      onViewChange={changeDiagnosticView}
+                      onSelect={(selected, selection) =>
+                        changeDiagnostic({ selected, selection })
+                      }
+                      onError={reportError}
+                    />
+                  ) : active ? (
+                    <>
+                      <div className="filter-toolbar">
+                        <label className="search-field">
+                          <Search size={14} />
+                          <input
+                            ref={searchInput}
+                            data-search
+                            aria-label={t("search")}
+                            placeholder={t("search")}
+                            value={view.search}
                             onChange={(event) =>
                               updateView({
-                                methodFilter: event.target.value || null,
+                                search: event.target.value,
                                 selected: null,
                               })
                             }
-                          >
-                            <option value="">{t("allMethods")}</option>
-                            {FILTER_METHODS.map((m) => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            className={`filter-select${view.statusFilter ? " is-active" : ""}`}
-                            aria-label={t("status")}
-                            value={view.statusFilter ?? ""}
-                            onChange={(event) =>
-                              updateView({
-                                statusFilter:
-                                  (event.target.value as RequestStatusFilter) ||
-                                  null,
-                                selected: null,
-                              })
-                            }
-                          >
-                            <option value="">{t("allStatusCodes")}</option>
-                            <option value="2xx">2xx</option>
-                            <option value="3xx">3xx</option>
-                            <option value="4xx">4xx</option>
-                            <option value="5xx">5xx</option>
-                            <option value="failed">
-                              {t("statusFailedOnly")}
-                            </option>
-                            <option value="bizError">
-                              {t("statusBizErrorOnly")}
-                            </option>
-                          </select>
-                          <button
-                            type="button"
-                            className={`filter-pill-btn${view.minDurationMs ? " is-active" : ""}`}
-                            aria-pressed={!!view.minDurationMs}
-                            title={t("slowFilterHint")}
-                            onClick={() =>
-                              updateView({
-                                minDurationMs: view.minDurationMs ? null : 1000,
-                                selected: null,
-                              })
-                            }
-                          >
-                            {t("slowFilterToggle")}
-                          </button>
-                          <button
-                            type="button"
-                            className={`filter-pill-btn${activeRuleCount > 0 ? " is-active" : ""}`}
-                            title={t("networkRulesTitle")}
-                            onClick={() => setRulesOpen(true)}
-                          >
-                            <SlidersHorizontal size={11} aria-hidden="true" />
-                            <span>{t("networkRulesBtn")}</span>
-                            {activeRuleCount > 0 && (
-                              <span className="filter-pill-badge">
-                                {activeRuleCount}
-                              </span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            className="filter-pill-btn"
-                            title={t("endpointStatsTitle")}
-                            onClick={() => setStatsOpen(true)}
-                          >
-                            <BarChart3 size={11} aria-hidden="true" />
-                            <span>{t("endpointStatsBtn")}</span>
-                          </button>
-                          {hasAdvancedNetworkFilter && (
+                          />
+                          {view.search && (
                             <button
                               type="button"
-                              className="filter-reset-btn"
+                              aria-label={t("dismiss")}
                               onClick={() =>
+                                updateView({ search: "", selected: null })
+                              }
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`search-body-toggle${view.searchBody ? " active" : ""}`}
+                            aria-pressed={view.searchBody}
+                            title={t("searchBodyHint")}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              updateView({
+                                searchBody: !view.searchBody,
+                                selected: null,
+                              });
+                            }}
+                          >
+                            <FileSearch size={12} />
+                            <span>{t("searchBodyToggle")}</span>
+                          </button>
+                        </label>
+                        <div className="filter-row">
+                          <div className="filter-row-left">
+                            <div className="segmented">
+                              {(
+                                [
+                                  "all",
+                                  "errors",
+                                  "pending",
+                                  "pinned",
+                                ] as Filter[]
+                              ).map((filter) => (
+                                <button
+                                  key={filter}
+                                  aria-pressed={view.filter === filter}
+                                  className={
+                                    view.filter === filter ? "active" : ""
+                                  }
+                                  onClick={() =>
+                                    updateView({ filter, selected: null })
+                                  }
+                                >
+                                  {t(filter)}
+                                </button>
+                              ))}
+                            </div>
+                            <select
+                              className={`filter-select${view.methodFilter ? " is-active" : ""}`}
+                              aria-label={t("method")}
+                              value={view.methodFilter ?? ""}
+                              onChange={(event) =>
                                 updateView({
-                                  methodFilter: null,
-                                  statusFilter: null,
-                                  minDurationMs: null,
-                                  searchBody: false,
-                                  hostFilter: null,
-                                  excludePatterns: [],
+                                  methodFilter: event.target.value || null,
                                   selected: null,
                                 })
                               }
                             >
-                              {t("resetFilters")}
+                              <option value="">{t("allMethods")}</option>
+                              {FILTER_METHODS.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              className={`filter-select${view.statusFilter ? " is-active" : ""}`}
+                              aria-label={t("status")}
+                              value={view.statusFilter ?? ""}
+                              onChange={(event) =>
+                                updateView({
+                                  statusFilter:
+                                    (event.target
+                                      .value as RequestStatusFilter) || null,
+                                  selected: null,
+                                })
+                              }
+                            >
+                              <option value="">{t("allStatusCodes")}</option>
+                              <option value="2xx">2xx</option>
+                              <option value="3xx">3xx</option>
+                              <option value="4xx">4xx</option>
+                              <option value="5xx">5xx</option>
+                              <option value="failed">
+                                {t("statusFailedOnly")}
+                              </option>
+                              <option value="bizError">
+                                {t("statusBizErrorOnly")}
+                              </option>
+                            </select>
+                            <button
+                              type="button"
+                              className={`filter-pill-btn${view.minDurationMs ? " is-active" : ""}`}
+                              aria-pressed={!!view.minDurationMs}
+                              title={t("slowFilterHint")}
+                              onClick={() =>
+                                updateView({
+                                  minDurationMs: view.minDurationMs
+                                    ? null
+                                    : 1000,
+                                  selected: null,
+                                })
+                              }
+                            >
+                              {t("slowFilterToggle")}
                             </button>
-                          )}
-                        </div>
-                        <div className="filter-row-end">
-                          {view.clearMarkSeq !== null && view.clearActive ? (
-                            <span className="clear-toggle-group">
-                              {retainedHiddenCount > 0 ? (
+                            <button
+                              type="button"
+                              className={`filter-pill-btn${activeRuleCount > 0 ? " is-active" : ""}`}
+                              title={t("networkRulesTitle")}
+                              onClick={() => setRulesOpen(true)}
+                            >
+                              <SlidersHorizontal size={11} aria-hidden="true" />
+                              <span>{t("networkRulesBtn")}</span>
+                              {activeRuleCount > 0 && (
+                                <span className="filter-pill-badge">
+                                  {activeRuleCount}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="filter-pill-btn"
+                              title={t("endpointStatsTitle")}
+                              onClick={() => setStatsOpen(true)}
+                            >
+                              <BarChart3 size={11} aria-hidden="true" />
+                              <span>{t("endpointStatsBtn")}</span>
+                            </button>
+                            {hasAdvancedNetworkFilter && (
+                              <button
+                                type="button"
+                                className="filter-reset-btn"
+                                onClick={() =>
+                                  updateView({
+                                    methodFilter: null,
+                                    statusFilter: null,
+                                    minDurationMs: null,
+                                    searchBody: false,
+                                    hostFilter: null,
+                                    excludePatterns: [],
+                                    selected: null,
+                                  })
+                                }
+                              >
+                                {t("resetFilters")}
+                              </button>
+                            )}
+                          </div>
+                          <div className="filter-row-end">
+                            {view.clearMarkSeq !== null && view.clearActive ? (
+                              <span className="clear-toggle-group">
+                                {retainedHiddenCount > 0 ? (
+                                  <Button
+                                    size="sm"
+                                    variant="default"
+                                    className="is-cleared-chip"
+                                    onClick={() =>
+                                      updateView({ clearActive: false })
+                                    }
+                                    title={
+                                      evictedHiddenCount > 0
+                                        ? t("networkClearedWithEvictedHint", {
+                                            retained: retainedHiddenCount,
+                                            evicted: evictedHiddenCount,
+                                          })
+                                        : t("networkClearedHint")
+                                    }
+                                  >
+                                    <RotateCcw size={12} />
+                                    {t("networkShowHistory", {
+                                      count: retainedHiddenCount,
+                                    })}
+                                    {evictedHiddenCount > 0 && (
+                                      <span className="evicted-pill">
+                                        {t("networkEvictedBadge", {
+                                          count: evictedHiddenCount,
+                                        })}
+                                      </span>
+                                    )}
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="is-cleared-chip is-all-evicted"
+                                    onClick={() =>
+                                      updateView({
+                                        clearMarkSeq: null,
+                                        clearActive: false,
+                                        clearInitialHidden: 0,
+                                      })
+                                    }
+                                    title={t("networkClearedAllEvictedHint", {
+                                      evicted: evictedHiddenCount,
+                                    })}
+                                  >
+                                    {t("networkEvictedBadge", {
+                                      count: evictedHiddenCount,
+                                    })}
+                                    <X size={11} />
+                                  </Button>
+                                )}
+                                {count > 0 && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={handleClearNetwork}
+                                    title={t("networkClearHint")}
+                                  >
+                                    <Eraser size={12} />
+                                    {t("networkClear")}
+                                  </Button>
+                                )}
+                              </span>
+                            ) : view.clearMarkSeq !== null &&
+                              !view.clearActive ? (
+                              <span className="clear-toggle-group">
                                 <Button
                                   size="sm"
                                   variant="default"
                                   className="is-cleared-chip"
                                   onClick={() =>
-                                    updateView({ clearActive: false })
+                                    updateView({
+                                      clearActive: true,
+                                      selected: null,
+                                    })
                                   }
-                                  title={
-                                    evictedHiddenCount > 0
-                                      ? t("networkClearedWithEvictedHint", {
-                                          retained: retainedHiddenCount,
-                                          evicted: evictedHiddenCount,
-                                        })
-                                      : t("networkClearedHint")
-                                  }
+                                  title={t("networkHideHistory")}
                                 >
-                                  <RotateCcw size={12} />
-                                  {t("networkShowHistory", {
-                                    count: retainedHiddenCount,
-                                  })}
-                                  {evictedHiddenCount > 0 && (
-                                    <span className="evicted-pill">
-                                      {t("networkEvictedBadge", {
-                                        count: evictedHiddenCount,
-                                      })}
-                                    </span>
-                                  )}
+                                  <Eraser size={12} />
+                                  {t("networkHideHistory")}
                                 </Button>
-                              ) : (
                                 <Button
-                                  size="sm"
+                                  size="icon"
                                   variant="ghost"
-                                  className="is-cleared-chip is-all-evicted"
+                                  className="clear-dismiss-btn"
+                                  aria-label={t("networkClearDismiss")}
+                                  title={t("networkClearDismiss")}
                                   onClick={() =>
                                     updateView({
                                       clearMarkSeq: null,
@@ -1949,62 +2347,21 @@ export default function App() {
                                       clearInitialHidden: 0,
                                     })
                                   }
-                                  title={t("networkClearedAllEvictedHint", {
-                                    evicted: evictedHiddenCount,
-                                  })}
                                 >
-                                  {t("networkEvictedBadge", {
-                                    count: evictedHiddenCount,
-                                  })}
                                   <X size={11} />
                                 </Button>
-                              )}
-                              {count > 0 && (
                                 <Button
                                   size="sm"
                                   variant="ghost"
+                                  disabled={active.entryCount === 0}
                                   onClick={handleClearNetwork}
                                   title={t("networkClearHint")}
                                 >
                                   <Eraser size={12} />
                                   {t("networkClear")}
                                 </Button>
-                              )}
-                            </span>
-                          ) : view.clearMarkSeq !== null &&
-                            !view.clearActive ? (
-                            <span className="clear-toggle-group">
-                              <Button
-                                size="sm"
-                                variant="default"
-                                className="is-cleared-chip"
-                                onClick={() =>
-                                  updateView({
-                                    clearActive: true,
-                                    selected: null,
-                                  })
-                                }
-                                title={t("networkHideHistory")}
-                              >
-                                <Eraser size={12} />
-                                {t("networkHideHistory")}
-                              </Button>
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                className="clear-dismiss-btn"
-                                aria-label={t("networkClearDismiss")}
-                                title={t("networkClearDismiss")}
-                                onClick={() =>
-                                  updateView({
-                                    clearMarkSeq: null,
-                                    clearActive: false,
-                                    clearInitialHidden: 0,
-                                  })
-                                }
-                              >
-                                <X size={11} />
-                              </Button>
+                              </span>
+                            ) : (
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -2015,509 +2372,514 @@ export default function App() {
                                 <Eraser size={12} />
                                 {t("networkClear")}
                               </Button>
-                            </span>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={active.entryCount === 0}
-                              onClick={handleClearNetwork}
-                              title={t("networkClearHint")}
-                            >
-                              <Eraser size={12} />
-                              {t("networkClear")}
-                            </Button>
-                          )}
-                          <span className="num-cell filter-match-count">
-                            {count.toLocaleString()} {t("matches")}
-                          </span>
-                        </div>
-                      </div>
-                      {(view.hosts.length > 1 ||
-                        view.hostFilter ||
-                        effectiveExcludes.length > 0 ||
-                        filterPresets.length > 0 ||
-                        compareAnchor) && (
-                        <div className="host-chips-row">
-                          {view.hosts.length > 1 && (
-                            <>
-                              <button
-                                type="button"
-                                className={`host-chip ${!view.hostFilter ? "active" : ""}`}
-                                onClick={() =>
-                                  updateView({
-                                    hostFilter: null,
-                                    selected: null,
-                                  })
-                                }
-                              >
-                                {t("clearHostFilter")}
-                              </button>
-                              {(() => {
-                                const hostMap = buildHostDisplayMap(view.hosts);
-                                return view.hosts.slice(0, 6).map((host) => {
-                                  const info = resolveHostDisplay(
-                                    host,
-                                    hostMap,
-                                  );
-                                  return (
-                                    <button
-                                      key={host}
-                                      type="button"
-                                      className={`host-chip ${view.hostFilter === host ? "active" : ""}`}
-                                      title={host}
-                                      onClick={() =>
-                                        updateView({
-                                          hostFilter:
-                                            view.hostFilter === host
-                                              ? null
-                                              : host,
-                                          selected: null,
-                                        })
-                                      }
-                                    >
-                                      <span
-                                        className={`host-dot host-tone-${info.toneIndex}`}
-                                        aria-hidden="true"
-                                      />
-                                      <span className="host-chip-label">
-                                        {host}
-                                      </span>
-                                    </button>
-                                  );
-                                });
-                              })()}
-                            </>
-                          )}
-                          {view.hostFilter &&
-                            !view.hosts
-                              .slice(0, 6)
-                              .includes(view.hostFilter) && (
-                              <button
-                                type="button"
-                                className="host-chip active"
-                                onClick={() =>
-                                  updateView({
-                                    hostFilter: null,
-                                    selected: null,
-                                  })
-                                }
-                              >
-                                {view.hostFilter} ×
-                              </button>
                             )}
-                          {filterPresets.slice(0, 4).map((preset) => (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              className="host-chip is-preset"
-                              onClick={() =>
-                                updateView({
-                                  filter: preset.filter,
-                                  methodFilter: preset.methodFilter,
-                                  statusFilter: preset.statusFilter,
-                                  minDurationMs: preset.minDurationMs,
-                                  search: preset.search,
-                                  searchBody: preset.searchBody,
-                                  hostFilter: preset.hostFilter,
-                                  selected: null,
-                                })
-                              }
-                            >
-                              ★ {preset.name}
-                            </button>
-                          ))}
-                          {effectiveExcludes.map((pattern) => (
-                            <button
-                              key={pattern}
-                              type="button"
-                              className="host-chip is-exclude"
-                              title={t("hiddenPathChip")}
-                              onClick={() => {
-                                updateView({
-                                  excludePatterns: view.excludePatterns.filter(
-                                    (p) => p !== pattern,
-                                  ),
-                                });
-                                if (
-                                  noiseConfig.globalExcludes.includes(
-                                    pattern,
-                                  ) ||
-                                  (active?.deviceId &&
-                                    (
-                                      noiseConfig.deviceExcludes[
-                                        active.deviceId
-                                      ] ?? []
-                                    ).includes(pattern))
-                                ) {
-                                  const next: GlobalNoiseConfig = {
-                                    ...noiseConfig,
-                                    globalExcludes:
-                                      noiseConfig.globalExcludes.filter(
+                            <span className="num-cell filter-match-count">
+                              {count.toLocaleString()} {t("matches")}
+                            </span>
+                          </div>
+                        </div>
+                        {(view.hosts.length > 1 ||
+                          view.hostFilter ||
+                          effectiveExcludes.length > 0 ||
+                          filterPresets.length > 0 ||
+                          compareAnchor) && (
+                          <div className="host-chips-row">
+                            {view.hosts.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  className={`host-chip ${!view.hostFilter ? "active" : ""}`}
+                                  onClick={() =>
+                                    updateView({
+                                      hostFilter: null,
+                                      selected: null,
+                                    })
+                                  }
+                                >
+                                  {t("clearHostFilter")}
+                                </button>
+                                {(() => {
+                                  const hostMap = buildHostDisplayMap(
+                                    view.hosts,
+                                  );
+                                  return view.hosts.slice(0, 6).map((host) => {
+                                    const info = resolveHostDisplay(
+                                      host,
+                                      hostMap,
+                                    );
+                                    return (
+                                      <button
+                                        key={host}
+                                        type="button"
+                                        className={`host-chip ${view.hostFilter === host ? "active" : ""}`}
+                                        title={host}
+                                        onClick={() =>
+                                          updateView({
+                                            hostFilter:
+                                              view.hostFilter === host
+                                                ? null
+                                                : host,
+                                            selected: null,
+                                          })
+                                        }
+                                      >
+                                        <span
+                                          className={`host-dot host-tone-${info.toneIndex}`}
+                                          aria-hidden="true"
+                                        />
+                                        <span className="host-chip-label">
+                                          {host}
+                                        </span>
+                                      </button>
+                                    );
+                                  });
+                                })()}
+                              </>
+                            )}
+                            {view.hostFilter &&
+                              !view.hosts
+                                .slice(0, 6)
+                                .includes(view.hostFilter) && (
+                                <button
+                                  type="button"
+                                  className="host-chip active"
+                                  onClick={() =>
+                                    updateView({
+                                      hostFilter: null,
+                                      selected: null,
+                                    })
+                                  }
+                                >
+                                  {view.hostFilter} ×
+                                </button>
+                              )}
+                            {filterPresets.slice(0, 4).map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                className="host-chip is-preset"
+                                onClick={() =>
+                                  updateView({
+                                    filter: preset.filter,
+                                    methodFilter: preset.methodFilter,
+                                    statusFilter: preset.statusFilter,
+                                    minDurationMs: preset.minDurationMs,
+                                    search: preset.search,
+                                    searchBody: preset.searchBody,
+                                    hostFilter: preset.hostFilter,
+                                    selected: null,
+                                  })
+                                }
+                              >
+                                ★ {preset.name}
+                              </button>
+                            ))}
+                            {effectiveExcludes.map((pattern) => (
+                              <button
+                                key={pattern}
+                                type="button"
+                                className="host-chip is-exclude"
+                                title={t("hiddenPathChip")}
+                                onClick={() => {
+                                  updateView({
+                                    excludePatterns:
+                                      view.excludePatterns.filter(
                                         (p) => p !== pattern,
                                       ),
-                                    deviceExcludes: {
-                                      ...noiseConfig.deviceExcludes,
-                                    },
-                                  };
-                                  if (active?.deviceId) {
-                                    const filtered = (
-                                      next.deviceExcludes[active.deviceId] ?? []
-                                    ).filter((p) => p !== pattern);
-                                    if (filtered.length > 0)
-                                      next.deviceExcludes[active.deviceId] =
-                                        filtered;
-                                    else
-                                      delete next.deviceExcludes[
-                                        active.deviceId
-                                      ];
+                                  });
+                                  if (
+                                    noiseConfig.globalExcludes.includes(
+                                      pattern,
+                                    ) ||
+                                    (active?.deviceId &&
+                                      (
+                                        noiseConfig.deviceExcludes[
+                                          active.deviceId
+                                        ] ?? []
+                                      ).includes(pattern))
+                                  ) {
+                                    const next: GlobalNoiseConfig = {
+                                      ...noiseConfig,
+                                      globalExcludes:
+                                        noiseConfig.globalExcludes.filter(
+                                          (p) => p !== pattern,
+                                        ),
+                                      deviceExcludes: {
+                                        ...noiseConfig.deviceExcludes,
+                                      },
+                                    };
+                                    if (active?.deviceId) {
+                                      const filtered = (
+                                        next.deviceExcludes[active.deviceId] ??
+                                        []
+                                      ).filter((p) => p !== pattern);
+                                      if (filtered.length > 0)
+                                        next.deviceExcludes[active.deviceId] =
+                                          filtered;
+                                      else
+                                        delete next.deviceExcludes[
+                                          active.deviceId
+                                        ];
+                                    }
+                                    setNoiseConfig(next);
+                                    writeGlobalNoiseConfig(next);
                                   }
-                                  setNoiseConfig(next);
-                                  writeGlobalNoiseConfig(next);
-                                }
-                              }}
+                                }}
+                              >
+                                -{pattern} ×
+                              </button>
+                            ))}
+                            {compareAnchor && (
+                              <button
+                                type="button"
+                                className="host-chip is-compare"
+                                onClick={() => setCompareAnchor(null)}
+                              >
+                                {t("compareBaselineReady")}:{" "}
+                                {compareAnchor.entry.method}
+                                {compareAnchor.sessionId !== active.id
+                                  ? ` (${compareAnchor.sessionLabel})`
+                                  : ""}{" "}
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {(active.skipped > 0 || active.newerFormat) && (
+                        <div className="session-warning">
+                          {active.skipped > 0 &&
+                            t("skipped", { count: active.skipped })}{" "}
+                          {active.newerFormat && t("future")}
+                        </div>
+                      )}
+                      <RequestTable
+                        key={`${active.id}:${active.generation ?? 0}`}
+                        version={(active.version ?? 0) + pinTick}
+                        live={!!active.deviceId}
+                        sessionId={active.id}
+                        search={
+                          search.sessionId === active.id
+                            ? search.value
+                            : view.search
+                        }
+                        filter={view.filter}
+                        hosts={view.hosts}
+                        hostFilter={view.hostFilter}
+                        excludePatterns={effectiveExcludes}
+                        methodFilter={view.methodFilter}
+                        statusFilter={view.statusFilter}
+                        searchBody={view.searchBody}
+                        minDurationMs={view.minDurationMs}
+                        bizErrorRule={bizErrorRule}
+                        sortBy={view.sortBy}
+                        sortDir={view.sortDir}
+                        afterSeq={effectiveAfterSeq}
+                        clearMarkSeq={view.clearMarkSeq}
+                        clearEvictedCount={evictedHiddenCount}
+                        range={view.range}
+                        selectedId={view.selected?.id}
+                        compareAnchor={compareAnchor}
+                        onSelect={(entry) => updateView({ selected: entry })}
+                        onCount={setCount}
+                        onMeta={(meta) =>
+                          setNetworkMeta((prev) =>
+                            prev &&
+                            prev.sessionId === active.id &&
+                            prev.latestSeq === meta.latestSeq &&
+                            prev.hiddenCount === meta.hiddenCount &&
+                            prev.totalBytes === meta.totalBytes &&
+                            prev.maxBytes === meta.maxBytes &&
+                            prev.spilledCount === meta.spilledCount &&
+                            prev.spilledBytes === meta.spilledBytes
+                              ? prev
+                              : { ...meta, sessionId: active.id },
+                          )
+                        }
+                        onSortChange={(sortBy, sortDir) =>
+                          updateView({ sortBy, sortDir })
+                        }
+                        onRestoreHistory={() =>
+                          updateView({ clearActive: false })
+                        }
+                        onDismissClear={() =>
+                          updateView({
+                            clearMarkSeq: null,
+                            clearActive: false,
+                            clearInitialHidden: 0,
+                          })
+                        }
+                        onHosts={(hosts) => {
+                          if (
+                            JSON.stringify(hosts) !== JSON.stringify(view.hosts)
+                          ) {
+                            updateView({ hosts });
+                          }
+                        }}
+                        onPinToggle={(entry) => void handleTogglePin(entry)}
+                        onFilterHost={(host) =>
+                          updateView({ hostFilter: host, selected: null })
+                        }
+                        onExcludePath={(pattern) => {
+                          if (
+                            !noiseConfig.globalExcludes.some(
+                              (p) => p.toLowerCase() === pattern.toLowerCase(),
+                            )
+                          ) {
+                            const next: GlobalNoiseConfig = {
+                              ...noiseConfig,
+                              enabled: true,
+                              globalExcludes: [
+                                ...noiseConfig.globalExcludes,
+                                pattern,
+                              ],
+                            };
+                            setNoiseConfig(next);
+                            writeGlobalNoiseConfig(next);
+                            setNotice({
+                              text: t("noiseRuleAddedNotice", { pattern }),
+                              error: false,
+                            });
+                          }
+                        }}
+                        onLocateInStream={(entry) => {
+                          updateView({
+                            tab: "stream",
+                            stream: {
+                              ...view.stream,
+                              following: false,
+                              minTimestampMicros: null,
+                            },
+                            streamEntry: entry,
+                            streamSelected: {
+                              blockId: `req:${active.id}:${entry.id}`,
+                              kind: "http-request",
+                              sessionId: active.id,
+                              entryId: entry.id,
+                              runId: null,
+                              eventId: null,
+                            },
+                          });
+                          setStreamLocate({
+                            entryId: entry.id,
+                            nonce: Date.now(),
+                          });
+                        }}
+                        onReplay={
+                          desktop
+                            ? (entry) =>
+                                setReplayTarget({ sessionId: active.id, entry })
+                            : undefined
+                        }
+                        onQuickRepeat={
+                          desktop
+                            ? (entry) => void handleQuickRepeat(entry)
+                            : undefined
+                        }
+                        onRepeatBatch={
+                          desktop
+                            ? (entry) =>
+                                setReplayTarget({
+                                  sessionId: active.id,
+                                  entry,
+                                  initialBatchMode: true,
+                                })
+                            : undefined
+                        }
+                        onSetCompareAnchor={(entry) =>
+                          setCompareAnchor({
+                            sessionId: active.id,
+                            sessionLabel: activeSessionLabel,
+                            entry,
+                          })
+                        }
+                        onCompareWithAnchor={(entry) => {
+                          if (compareAnchor) {
+                            setDiffPair({
+                              leftSessionId: compareAnchor.sessionId,
+                              leftLabel: compareAnchor.sessionLabel,
+                              left: compareAnchor.entry,
+                              rightSessionId: active.id,
+                              rightLabel: activeSessionLabel,
+                              right: entry,
+                            });
+                          }
+                        }}
+                        onCopyAction={(entry, kind) =>
+                          void handleRequestCopy(entry, kind)
+                        }
+                        onError={reportError}
+                      />
+                      {active.deviceId && (
+                        <div className="diagnostic-stats">
+                          <span>
+                            {t(
+                              active.syncing
+                                ? "syncing"
+                                : active.online
+                                  ? "connected"
+                                  : "disconnected",
+                            )}{" "}
+                            ·{" "}
+                            {t("networkLoss", {
+                              dropped: active.dropped ?? 0,
+                              evicted: active.evicted ?? 0,
+                            })}
+                          </span>
+                          {liveSpilledCount > 0 && (
+                            <span
+                              className="spill-badge"
+                              title={t("networkSpilledHint")}
                             >
-                              -{pattern} ×
-                            </button>
-                          ))}
-                          {compareAnchor && (
-                            <button
-                              type="button"
-                              className="host-chip is-compare"
-                              onClick={() => setCompareAnchor(null)}
+                              <HardDrive size={11} />
+                              {t("networkSpilledBadge", {
+                                count: liveSpilledCount,
+                                size: formatBytes(liveSpilledBytes),
+                              })}
+                            </span>
+                          )}
+                          {liveMaxBytes !== null && (
+                            <span
+                              className={`capacity-meter${liveNearLimit || evictedHiddenCount > 0 ? " is-near-limit" : ""}`}
+                              title={
+                                liveNearLimit
+                                  ? t("networkCapacityNearLimit")
+                                  : undefined
+                              }
                             >
-                              {t("compareBaselineReady")}:{" "}
-                              {compareAnchor.entry.method}
-                              {compareAnchor.sessionId !== active.id
-                                ? ` (${compareAnchor.sessionLabel})`
-                                : ""}{" "}
-                              ×
-                            </button>
+                              {t("networkCapacityUsage", {
+                                used: formatBytes(liveUsedBytes),
+                                limit: formatBytes(liveMaxBytes),
+                              })}
+                              {(liveNearLimit || evictedHiddenCount > 0) &&
+                                desktop && (
+                                  <button
+                                    type="button"
+                                    className="capacity-save-link"
+                                    onClick={() =>
+                                      commands.dispatch("session.save")
+                                    }
+                                  >
+                                    {t("saveSessionNow")}
+                                  </button>
+                                )}
+                            </span>
                           )}
                         </div>
                       )}
-                    </div>
-                    {(active.skipped > 0 || active.newerFormat) && (
-                      <div className="session-warning">
-                        {active.skipped > 0 &&
-                          t("skipped", { count: active.skipped })}{" "}
-                        {active.newerFormat && t("future")}
-                      </div>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <div className="empty-workspace">
+                  <span className="empty-workspace-icon">
+                    <Activity size={24} />
+                  </span>
+                  <h2>{t("emptyFiles")}</h2>
+                  <p>{t("connectionReady")}</p>
+                  <div className="empty-workspace-actions">
+                    {desktop && (
+                      <Button
+                        variant="primary"
+                        onClick={() => commands.dispatch("connection.open")}
+                      >
+                        <Radio />
+                        {t("connectNow")}
+                      </Button>
                     )}
-                    <RequestTable
-                      key={`${active.id}:${active.generation ?? 0}`}
-                      version={(active.version ?? 0) + pinTick}
-                      live={!!active.deviceId}
-                      sessionId={active.id}
-                      search={
-                        search.sessionId === active.id
-                          ? search.value
-                          : view.search
-                      }
-                      filter={view.filter}
-                      hosts={view.hosts}
-                      hostFilter={view.hostFilter}
-                      excludePatterns={effectiveExcludes}
-                      methodFilter={view.methodFilter}
-                      statusFilter={view.statusFilter}
-                      searchBody={view.searchBody}
-                      minDurationMs={view.minDurationMs}
-                      bizErrorRule={bizErrorRule}
-                      sortBy={view.sortBy}
-                      sortDir={view.sortDir}
-                      afterSeq={effectiveAfterSeq}
-                      clearMarkSeq={view.clearMarkSeq}
-                      clearEvictedCount={evictedHiddenCount}
-                      range={view.range}
-                      selectedId={view.selected?.id}
-                      compareAnchor={compareAnchor}
-                      onSelect={(entry) => updateView({ selected: entry })}
-                      onCount={setCount}
-                      onMeta={(meta) =>
-                        setNetworkMeta((prev) =>
-                          prev &&
-                          prev.sessionId === active.id &&
-                          prev.latestSeq === meta.latestSeq &&
-                          prev.hiddenCount === meta.hiddenCount &&
-                          prev.totalBytes === meta.totalBytes &&
-                          prev.maxBytes === meta.maxBytes &&
-                          prev.spilledCount === meta.spilledCount &&
-                          prev.spilledBytes === meta.spilledBytes
-                            ? prev
-                            : { ...meta, sessionId: active.id },
-                        )
-                      }
-                      onSortChange={(sortBy, sortDir) =>
-                        updateView({ sortBy, sortDir })
-                      }
-                      onRestoreHistory={() =>
-                        updateView({ clearActive: false })
-                      }
-                      onDismissClear={() =>
-                        updateView({
-                          clearMarkSeq: null,
-                          clearActive: false,
-                          clearInitialHidden: 0,
-                        })
-                      }
-                      onHosts={(hosts) => {
-                        if (
-                          JSON.stringify(hosts) !== JSON.stringify(view.hosts)
-                        ) {
-                          updateView({ hosts });
-                        }
-                      }}
-                      onPinToggle={(entry) => void handleTogglePin(entry)}
-                      onFilterHost={(host) =>
-                        updateView({ hostFilter: host, selected: null })
-                      }
-                      onExcludePath={(pattern) => {
-                        if (
-                          !noiseConfig.globalExcludes.some(
-                            (p) => p.toLowerCase() === pattern.toLowerCase(),
-                          )
-                        ) {
-                          const next: GlobalNoiseConfig = {
-                            ...noiseConfig,
-                            enabled: true,
-                            globalExcludes: [
-                              ...noiseConfig.globalExcludes,
-                              pattern,
-                            ],
-                          };
-                          setNoiseConfig(next);
-                          writeGlobalNoiseConfig(next);
-                          setNotice({
-                            text: t("noiseRuleAddedNotice", { pattern }),
-                            error: false,
-                          });
-                        }
-                      }}
-                      onLocateInStream={(entry) => {
-                        updateView({
-                          tab: "stream",
-                          stream: {
-                            ...view.stream,
-                            following: false,
-                            minTimestampMicros: null,
-                          },
-                          streamEntry: entry,
-                          streamSelected: {
-                            blockId: `req:${active.id}:${entry.id}`,
-                            kind: "http-request",
-                            sessionId: active.id,
-                            entryId: entry.id,
-                            runId: null,
-                            eventId: null,
-                          },
-                        });
-                        setStreamLocate({
-                          entryId: entry.id,
-                          nonce: Date.now(),
-                        });
-                      }}
-                      onReplay={
-                        desktop
-                          ? (entry) =>
-                              setReplayTarget({ sessionId: active.id, entry })
-                          : undefined
-                      }
-                      onQuickRepeat={
-                        desktop
-                          ? (entry) => void handleQuickRepeat(entry)
-                          : undefined
-                      }
-                      onRepeatBatch={
-                        desktop
-                          ? (entry) =>
-                              setReplayTarget({
-                                sessionId: active.id,
-                                entry,
-                                initialBatchMode: true,
-                              })
-                          : undefined
-                      }
-                      onSetCompareAnchor={(entry) =>
-                        setCompareAnchor({
-                          sessionId: active.id,
-                          sessionLabel: activeSessionLabel,
-                          entry,
-                        })
-                      }
-                      onCompareWithAnchor={(entry) => {
-                        if (compareAnchor) {
-                          setDiffPair({
-                            leftSessionId: compareAnchor.sessionId,
-                            leftLabel: compareAnchor.sessionLabel,
-                            left: compareAnchor.entry,
-                            rightSessionId: active.id,
-                            rightLabel: activeSessionLabel,
-                            right: entry,
-                          });
-                        }
-                      }}
-                      onCopyAction={(entry, kind) =>
-                        void handleRequestCopy(entry, kind)
-                      }
-                      onError={reportError}
-                    />
-                    {active.deviceId && (
-                      <div className="diagnostic-stats">
-                        <span>
-                          {t(
-                            active.syncing
-                              ? "syncing"
-                              : active.online
-                                ? "connected"
-                                : "disconnected",
-                          )}{" "}
-                          ·{" "}
-                          {t("networkLoss", {
-                            dropped: active.dropped ?? 0,
-                            evicted: active.evicted ?? 0,
-                          })}
-                        </span>
-                        {liveSpilledCount > 0 && (
-                          <span
-                            className="spill-badge"
-                            title={t("networkSpilledHint")}
-                          >
-                            <HardDrive size={11} />
-                            {t("networkSpilledBadge", {
-                              count: liveSpilledCount,
-                              size: formatBytes(liveSpilledBytes),
-                            })}
-                          </span>
-                        )}
-                        {liveMaxBytes !== null && (
-                          <span
-                            className={`capacity-meter${liveNearLimit || evictedHiddenCount > 0 ? " is-near-limit" : ""}`}
-                            title={
-                              liveNearLimit
-                                ? t("networkCapacityNearLimit")
-                                : undefined
-                            }
-                          >
-                            {t("networkCapacityUsage", {
-                              used: formatBytes(liveUsedBytes),
-                              limit: formatBytes(liveMaxBytes),
-                            })}
-                            {(liveNearLimit || evictedHiddenCount > 0) &&
-                              desktop && (
-                                <button
-                                  type="button"
-                                  className="capacity-save-link"
-                                  onClick={() =>
-                                    commands.dispatch("session.save")
-                                  }
-                                >
-                                  {t("saveSessionNow")}
-                                </button>
-                              )}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : null}
-              </>
-            ) : (
-              <div className="empty-workspace">
-                <span className="empty-workspace-icon">
-                  <Activity size={24} />
-                </span>
-                <h2>{t("emptyFiles")}</h2>
-                <p>{t("connectionReady")}</p>
-                <div className="empty-workspace-actions">
-                  {desktop && (
                     <Button
-                      variant="primary"
-                      onClick={() => commands.dispatch("connection.open")}
+                      variant={desktop ? "default" : "primary"}
+                      disabled={!desktop || busy || saving}
+                      onClick={() => commands.dispatch("session.open")}
                     >
-                      <Radio />
-                      {t("connectNow")}
+                      <FolderOpen />
+                      {t("open")}
                     </Button>
-                  )}
-                  <Button
-                    variant={desktop ? "default" : "primary"}
-                    disabled={!desktop || busy || saving}
-                    onClick={() => commands.dispatch("session.open")}
-                  >
-                    <FolderOpen />
-                    {t("open")}
-                  </Button>
+                  </div>
+                  <span className="file-hint">{t("fileHint")}</span>
                 </div>
-                <span className="file-hint">{t("fileHint")}</span>
-              </div>
+              )}
+            </section>
+          </Panel>
+          <Separator className="panel-separator" />
+          <Panel id="detail" defaultSize="34%" minSize={300}>
+            {currentTab === "timeline" && !view.timelineSelected ? (
+              <aside className="detail-empty">
+                <h2>{t("selectTimelineEvent")}</h2>
+                <p>{t("selectTimelineHint")}</p>
+              </aside>
+            ) : currentTab === "stream" && !view.streamSelected ? (
+              <aside className="detail-empty">
+                <Terminal />
+                <h2>{t("selectTimelineEvent")}</h2>
+                <p>{t("selectTimelineHint")}</p>
+              </aside>
+            ) : currentTab !== "network" &&
+              !(
+                currentTab === "timeline" &&
+                view.timelineSelected?.kind === "network"
+              ) &&
+              !(currentTab === "stream" && !!view.streamSelected?.entryId) ? (
+              <DiagnosticDetail
+                selected={detailLog}
+                deviceLabel={activeSessionLabel || independentRun?.runId}
+                evictionVersion={selectedRun?.evicted}
+                networkSessionId={boundNetwork?.id ?? null}
+                networkVersion={`${boundNetwork?.generation ?? 0}:${boundNetwork?.evicted ?? 0}`}
+                onNetwork={(sessionId, entryId) =>
+                  void openNetwork(sessionId, entryId)
+                }
+                plugins={pluginSnapshot.plugins}
+                defaultPluginId={pluginSnapshot.defaultPluginId}
+                autoSymbolicateNonce={symbolicateNonce}
+                onOpenPlugins={() => {
+                  setPendingPluginPreview(null);
+                  setPluginsOpen(true);
+                }}
+                theme={theme}
+              />
+            ) : (
+              <DetailPane
+                key={`${activeId}:${active?.generation ?? 0}:${currentTab}`}
+                version={active?.version}
+                sessionId={active?.id ?? null}
+                deviceLabel={activeSessionLabel}
+                entry={
+                  currentTab === "timeline"
+                    ? view.timelineEntry
+                    : currentTab === "stream"
+                      ? view.streamEntry
+                      : view.selected
+                }
+                onReplay={
+                  active?.id
+                    ? (entry, metadata) =>
+                        setReplayTarget({
+                          sessionId: active.id,
+                          entry,
+                          metadata,
+                        })
+                    : undefined
+                }
+                theme={theme}
+              />
             )}
-          </section>
-        </Panel>
-        <Separator className="panel-separator" />
-        <Panel id="detail" defaultSize="34%" minSize={300}>
-          {currentTab === "timeline" && !view.timelineSelected ? (
-            <aside className="detail-empty">
-              <h2>{t("selectTimelineEvent")}</h2>
-              <p>{t("selectTimelineHint")}</p>
-            </aside>
-          ) : currentTab === "stream" && !view.streamSelected ? (
-            <aside className="detail-empty">
-              <Terminal />
-              <h2>{t("selectTimelineEvent")}</h2>
-              <p>{t("selectTimelineHint")}</p>
-            </aside>
-          ) : currentTab !== "network" &&
-            !(
-              currentTab === "timeline" &&
-              view.timelineSelected?.kind === "network"
-            ) &&
-            !(currentTab === "stream" && !!view.streamSelected?.entryId) ? (
-            <DiagnosticDetail
-              selected={detailLog}
-              deviceLabel={activeSessionLabel || independentRun?.runId}
-              evictionVersion={selectedRun?.evicted}
-              networkSessionId={boundNetwork?.id ?? null}
-              networkVersion={`${boundNetwork?.generation ?? 0}:${boundNetwork?.evicted ?? 0}`}
-              onNetwork={(sessionId, entryId) =>
-                void openNetwork(sessionId, entryId)
-              }
-              plugins={pluginSnapshot.plugins}
-              defaultPluginId={pluginSnapshot.defaultPluginId}
-              autoSymbolicateNonce={symbolicateNonce}
-              onOpenPlugins={() => {
-                setPendingPluginPreview(null);
-                setPluginsOpen(true);
-              }}
-              theme={theme}
-            />
-          ) : (
-            <DetailPane
-              key={`${activeId}:${active?.generation ?? 0}:${currentTab}`}
-              version={active?.version}
-              sessionId={active?.id ?? null}
-              deviceLabel={activeSessionLabel}
-              entry={
-                currentTab === "timeline"
-                  ? view.timelineEntry
-                  : currentTab === "stream"
-                    ? view.streamEntry
-                    : view.selected
-              }
-              onReplay={
-                active?.id
-                  ? (entry, metadata) =>
-                      setReplayTarget({
-                        sessionId: active.id,
-                        entry,
-                        metadata,
-                      })
-                  : undefined
-              }
-              theme={theme}
-            />
-          )}
-        </Panel>
-      </Group>
+          </Panel>
+        </Group>
+      </div>
       <Suspense fallback={null}>
+        {dockPickerOpen && (
+          <LazyWindowDockPickerDialog
+            mode={dockPrefs.mode}
+            attachedWindowId={dockStatus?.window?.id ?? null}
+            onModeChange={handleDockModeChange}
+            onSelectWindow={(win, mode) =>
+              void handleDockSelectWindow(win, mode)
+            }
+            onDetach={() => void handleDockDetach()}
+            onClose={() => setDockPickerOpen(false)}
+          />
+        )}
         {replayTarget && (
           <LazyReplayDialog
             key={`${replayTarget.sessionId}:${replayTarget.entry.id}:${replayTarget.initialBatchMode ? "batch" : "single"}`}

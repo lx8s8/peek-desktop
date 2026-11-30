@@ -53,6 +53,7 @@ pub struct AppState {
     stream_cache: Arc<Mutex<crate::stream::StreamCache>>,
     timeline_cache: Arc<Mutex<crate::query::TimelineCache>>,
     plugins: Arc<Mutex<crate::plugins::PluginManager>>,
+    window_dock: Arc<crate::window_dock::WindowDockManager>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1130,6 +1131,7 @@ pub fn start_recovery(app: &tauri::App) -> std::result::Result<(), Box<dyn std::
 pub fn save_before_exit(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
     let state = app.state::<AppState>();
+    state.window_dock.cleanup_on_exit(app);
     if state.shutdown.swap(true, Ordering::SeqCst) {
         return false;
     }
@@ -1521,4 +1523,65 @@ pub fn clear_symbolicate_cache(state: State<'_, AppState>) -> Result<()> {
     let mut mgr = state.plugins.lock().map_err(|_| "internalError")?;
     mgr.clear_cache();
     Ok(())
+}
+
+/// 响应主窗口移动、缩放与聚焦事件，驱动外部托管窗口实时同步。
+pub fn handle_main_window_event(app: &tauri::AppHandle, event: &tauri::WindowEvent) {
+    use tauri::Manager;
+    app.state::<AppState>()
+        .window_dock
+        .on_main_window_event(app, event);
+}
+
+#[tauri::command]
+pub fn list_external_windows(
+    state: State<'_, AppState>,
+) -> crate::window_dock::WindowDockListResponse {
+    state.window_dock.list_windows()
+}
+
+#[tauri::command]
+pub fn request_window_dock_permission(state: State<'_, AppState>) -> Result<bool> {
+    state.window_dock.request_permission()
+}
+
+#[tauri::command]
+pub fn attach_external_window(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    window_id: String,
+    mode: crate::window_dock::WindowDockMode,
+) -> Result<crate::window_dock::WindowDockStatus> {
+    state.window_dock.attach(&app, window_id, mode)
+}
+
+#[tauri::command]
+pub fn sync_external_window(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    mode: crate::window_dock::WindowDockMode,
+    raise_target: Option<bool>,
+) -> Result<crate::window_dock::WindowDockStatus> {
+    state
+        .window_dock
+        .sync(&app, mode, raise_target.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn detach_external_window(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    restore_bounds: Option<bool>,
+) -> Result<crate::window_dock::WindowDockStatus> {
+    state
+        .window_dock
+        .detach(&app, restore_bounds.unwrap_or(true))
+}
+
+#[tauri::command]
+pub fn window_dock_status(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> crate::window_dock::WindowDockStatus {
+    state.window_dock.status(&app)
 }

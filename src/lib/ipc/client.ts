@@ -42,6 +42,9 @@ import type {
   PluginTestResult,
   SymbolicateRequest,
   SymbolicateResponse,
+  WindowDockListResponse,
+  WindowDockMode,
+  WindowDockStatus,
 } from "./types";
 
 export const desktop = isTauri();
@@ -313,4 +316,40 @@ export const api = {
   symbolicateStack: (request: SymbolicateRequest) =>
     invoke<SymbolicateResponse>("symbolicate_stack", { request }),
   clearSymbolicateCache: () => invoke<void>("clear_symbolicate_cache"),
+  listExternalWindows: () =>
+    desktop
+      ? invoke<WindowDockListResponse>("list_external_windows")
+      : Promise.resolve({
+          supported: false,
+          platform: "web",
+          permissionGranted: false,
+          windows: [],
+        }),
+  requestWindowDockPermission: () =>
+    invoke<boolean>("request_window_dock_permission"),
+  attachExternalWindow: (windowId: string, mode: WindowDockMode) =>
+    invoke<WindowDockStatus>("attach_external_window", {
+      windowId,
+      mode,
+    }),
+  syncExternalWindow: (mode: WindowDockMode, raiseTarget = false) =>
+    invoke<WindowDockStatus>("sync_external_window", {
+      mode,
+      raiseTarget,
+    }),
+  detachExternalWindow: (restoreBounds = true) =>
+    invoke<WindowDockStatus>("detach_external_window", { restoreBounds }),
+  windowDockStatus: () =>
+    desktop
+      ? invoke<WindowDockStatus>("window_dock_status")
+      : Promise.resolve({
+          supported: false,
+          attached: false,
+          mode: "sideLeft",
+          window: null,
+          actualRect: null,
+          permissionGranted: false,
+          lost: false,
+          message: null,
+        }),
 };

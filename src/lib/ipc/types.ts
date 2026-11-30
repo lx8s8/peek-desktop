@@ -106,6 +106,45 @@ export interface PrefetchBodiesReport {
   failed: number;
 }
 
+export interface ExternalWindowInfo {
+  id: string;
+  pid: number;
+  appName: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isEmulator: boolean;
+}
+
+export interface LogicalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type WindowDockMode = "sideLeft" | "sideRight";
+
+export interface WindowDockListResponse {
+  supported: boolean;
+  platform: string;
+  permissionGranted: boolean;
+  windows: ExternalWindowInfo[];
+}
+
+export interface WindowDockStatus {
+  supported: boolean;
+  attached: boolean;
+  mode: WindowDockMode;
+  window: ExternalWindowInfo | null;
+  actualRect: LogicalRect | null;
+  permissionGranted: boolean;
+  lost: boolean;
+  message: string | null;
+}
+
 export type RequestSortField = "time" | "duration" | "size";
 export type SortDirection = "asc" | "desc";
 
