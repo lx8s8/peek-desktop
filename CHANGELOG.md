@@ -1,5 +1,18 @@
 # 更新记录
 
+## 0.5.6 — 2026-11-30
+
+新增精简 ADB 与 `scrcpy-server-v5.0.1` 一键自动安装能力，无需手动下载或配置完整 Android SDK Platform-Tools，Windows 与 macOS 开箱即用。
+
+- **HTTP Range 精简按需安装 ADB（不下载/不释放多余工具）**：
+  - 优先复用系统已有 `adb`；当本机未安装时，可在「Android 内嵌屏幕」中一键自动安装，仅通过 HTTP Range 远程定点抽取运行 ADB 必需的最小文件集并严格验证 CRC-32（跳过 `fastboot`、`sqlite3`、`etc1tool`、`make_f2fs` 等冗余工具）
+  - Windows 仅下载 `adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`（约 4 MB，省近 50% 流量）；macOS / Linux 仅下载单个 `adb` 可执行文件；代理不支持 Range 时自动回退整包下载但依然仅释放最小文件集
+- **`scrcpy-server-v5.0.1` 同步自动安装与实时进度展示**：
+  - 一键安装流程同步拉取并 SHA-256 验签 `scrcpy-server-v5.0.1`，全程实时展示当前组件名、百分比与字节进度条，完成后自动刷新在线设备列表
+  - 状态栏清晰区分「系统 ADB 已就绪 / Peek 内置精简 ADB 已就绪」与投屏组件缓存状态，并支持一键提前预装
+
+安装和验证范围见 [0.5.6 发布说明](docs/releases/v0.5.6.md)。
+
 ## 0.5.5 — 2026-11-30
 
 修复 Android 16/17 真机内嵌投屏断连与控制失效问题，将控制台长 JSON 自动折叠升级为树状中间折叠并补齐网络请求列表「追踪最新」功能。
