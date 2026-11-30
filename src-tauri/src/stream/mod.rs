@@ -98,6 +98,7 @@ pub enum LineRole {
     Header,
     Meta,
     Body,
+    Fold,
     Error,
     Remote,
     Bottom,
@@ -166,6 +167,10 @@ pub struct StreamLine {
     pub remote_body: Option<RemoteBodyHint>,
     pub collapsed: bool,
     pub hidden_lines: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold_id: Option<String>,
+    #[serde(default)]
+    pub can_fold_node: bool,
     pub pair_line: Option<usize>,
     pub pair_label: Option<String>,
 }
@@ -227,14 +232,379 @@ struct SnapshotKey {
     tz_offset_east_seconds: i32,
 }
 
-/// 块在快照中的视图元信息（支持单块折叠与请求↔响应配对跳转）。
+/// 树状折叠后的单行映射槽：要么直接指向原块中的某一行，要么是可点击的中间折叠占位行。
+#[derive(Clone, Debug)]
+enum VisibleSlot {
+    Orig {
+        line_idx: usize,
+        /// 若该行是已选择性展开的局部子树起始行，则记录对应 fold_id 以便再次单独折回。
+        expanded_fold_id: Option<String>,
+    },
+    Fold {
+        fold_id: String,
+        text: String,
+        hidden_lines: usize,
+    },
+}
+
+/// 单个日志块在当前快照中的折叠视图形态。
+#[derive(Clone, Debug)]
+enum CollapseView {
+    /// 完整展开。
+    Expanded,
+    /// 手动/全局紧凑摘要（仅展示顶框、标题行、底框共 3 行）。
+    Compact,
+    /// 长 JSON / 正文树状中间折叠（保留头尾与关键标量字段，中间按子树或预览段折叠）。
+    TreeFolded { slots: Vec<VisibleSlot> },
+}
+
+/// 块在快照中的视图元信息（支持整块紧凑折叠、JSON 树状中间折叠与请求↔响应配对跳转）。
 struct SnapshotEntry {
     block: Arc<FormattedBlock>,
-    collapsed: bool,
+    view: CollapseView,
     visible_lines: usize,
     hidden_lines: usize,
     pair_line: Option<usize>,
     pair_label: Option<String>,
+}
+
+/// 识别出的多行 JSON 对象 / 数组容器区间。
+#[derive(Clone, Debug)]
+struct JsonContainer {
+    start: usize,
+    end: usize,
+    depth: usize,
+    indent: usize,
+    is_array: bool,
+    is_headers: bool,
+}
+
+/// 单个可独立展开/收起的中间折叠区间。
+#[derive(Clone, Debug)]
+struct FoldRegion {
+    fold_id: String,
+    /// 该节点起始行（展开后会在该行 gutter 显示可再折回的 `▾` 按钮）。
+    start_line: usize,
+    /// 实际隐藏的起始原始行索引（包含）。
+    hide_start: usize,
+    /// 实际隐藏的结束原始行索引（不包含）。
+    hide_end: usize,
+    /// 中间省略行显示用的缩进空格数。
+    indent: usize,
+    /// 简短摘要前缀（例如 `{ … }` 或 `[ … ]`）。
+    preview_prefix: String,
+}
+
+fn strip_box_prefix(line: &str) -> &str {
+    line.strip_prefix("│ ").unwrap_or(line)
+}
+
+fn detect_json_containers(lines: &[BlockLine]) -> Vec<JsonContainer> {
+    let mut stack: Vec<(usize, usize, bool, bool)> = Vec::new();
+    let mut containers: Vec<JsonContainer> = Vec::new();
+
+    for (idx, line) in lines.iter().enumerate() {
+        if line.role != LineRole::Body {
+            stack.clear();
+            continue;
+        }
+        let body = strip_box_prefix(&line.text);
+        let is_headers = body.starts_with("Headers: ");
+        let trimmed_start = body.trim_start();
+        let trimmed = trimmed_start.trim_end();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // 先检测闭合行（如 `}`、`},`、`]`、`],`）
+        let first_ch = trimmed.chars().next();
+        if matches!(first_ch, Some('}') | Some(']')) {
+            let expected_array = first_ch == Some(']');
+            if let Some(&(start, indent, is_array, hdr)) = stack.last()
+                && is_array == expected_array
+            {
+                stack.pop();
+                let depth = stack.len();
+                if idx > start + 1 {
+                    containers.push(JsonContainer {
+                        start,
+                        end: idx,
+                        depth,
+                        indent,
+                        is_array,
+                        is_headers: hdr,
+                    });
+                }
+            }
+            continue;
+        }
+
+        // 再检测起始行（以 `{` 或 `[` 结尾，且不是单行闭合 `{}` / `[]`）
+        let last_ch = trimmed.chars().last();
+        if matches!(last_ch, Some('{') | Some('[')) {
+            let is_array = last_ch == Some('[');
+            let indent = if is_headers || body.starts_with("Data: ") {
+                0
+            } else {
+                body.len().saturating_sub(trimmed_start.len())
+            };
+            stack.push((idx, indent, is_array, is_headers));
+        }
+    }
+
+    containers.sort_by_key(|c| (c.start, std::cmp::Reverse(c.end)));
+    containers
+}
+
+fn direct_children<'a>(parent: &JsonContainer, all: &'a [JsonContainer]) -> Vec<&'a JsonContainer> {
+    all.iter()
+        .filter(|c| c.depth == parent.depth + 1 && c.start > parent.start && c.end < parent.end)
+        .collect()
+}
+
+fn push_container_fold(block_id: &str, c: &JsonContainer, out: &mut Vec<FoldRegion>) {
+    let span = c.end.saturating_sub(c.start + 1);
+    if span < 4 {
+        return;
+    }
+    let fold_id = format!("{block_id}#f:{}", c.start);
+    let hide_start = c.start + 1;
+    let hide_end = c.end;
+    let preview_prefix = if c.is_array {
+        "[ … ]".into()
+    } else {
+        "{ … }".into()
+    };
+    out.push(FoldRegion {
+        fold_id,
+        start_line: c.start,
+        hide_start,
+        hide_end,
+        indent: c.indent + 2,
+        preview_prefix,
+    });
+}
+
+fn push_preview_fold(
+    block_id: &str,
+    start: usize,
+    end: usize,
+    indent: usize,
+    head_keep: usize,
+    is_array: Option<bool>,
+    out: &mut Vec<FoldRegion>,
+) {
+    const TAIL_KEEP: usize = 2;
+    let total = end.saturating_sub(start) + 1;
+    if total <= head_keep + TAIL_KEEP + 2 {
+        return;
+    }
+    let hide_start = start + head_keep;
+    let hide_end = end + 1 - TAIL_KEEP;
+    if hide_end <= hide_start + 1 {
+        return;
+    }
+    let preview_prefix = match is_array {
+        Some(true) => "[ … ]".into(),
+        Some(false) => "{ … }".into(),
+        None => "…".into(),
+    };
+    out.push(FoldRegion {
+        fold_id: format!("{block_id}#f:{start}"),
+        start_line: start,
+        hide_start,
+        hide_end,
+        indent,
+        preview_prefix,
+    });
+}
+
+/// 递归在超长 JSON 容器中挑选树状折叠节点（保留外层关键标量字段，按需穿透单层外包对象如 `data`）。
+fn collect_json_tree_folds(
+    block_id: &str,
+    node: &JsonContainer,
+    all: &[JsonContainer],
+    threshold: usize,
+    out: &mut Vec<FoldRegion>,
+) {
+    let min_child_span = 6usize;
+    let children = direct_children(node, all);
+    let big_children: Vec<&JsonContainer> = children
+        .iter()
+        .copied()
+        .filter(|c| c.end.saturating_sub(c.start) >= min_child_span)
+        .collect();
+
+    if !big_children.is_empty() {
+        // 典型接口包裹结构 `{ "code": 0, "msg": "ok", "data": { "total": 86, "list": [...] } }`：
+        // 若仅有一个大对象子节点且内部还有可折叠的大孙子节点，自动钻入一层暴露外层汇总字段。
+        if big_children.len() == 1 && !big_children[0].is_array {
+            let only = big_children[0];
+            let grand_children: Vec<&JsonContainer> = direct_children(only, all)
+                .into_iter()
+                .filter(|c| c.end.saturating_sub(c.start) >= min_child_span)
+                .collect();
+            if !grand_children.is_empty() {
+                let grand_hidden: usize = grand_children
+                    .iter()
+                    .map(|c| c.end.saturating_sub(c.start + 1))
+                    .sum();
+                let exposed_in_only = (only.end - only.start + 1).saturating_sub(grand_hidden);
+                if exposed_in_only <= 14 {
+                    collect_json_tree_folds(block_id, only, all, threshold, out);
+                    return;
+                }
+            }
+        }
+
+        let total_child_hidden: usize = big_children
+            .iter()
+            .map(|c| c.end.saturating_sub(c.start + 1))
+            .sum();
+        let remaining_lines = (node.end - node.start + 1).saturating_sub(total_child_hidden);
+        for child in big_children {
+            push_container_fold(block_id, child, out);
+        }
+        // 如果折叠所有大子节点后，当前容器自身仍有几十行扁平标量，退化为对整个容器做中间预览折叠
+        if remaining_lines > threshold.max(16) {
+            out.retain(|r| r.start_line < node.start || r.start_line > node.end);
+            let head_keep = (threshold / 3).clamp(4, 8);
+            push_preview_fold(
+                block_id,
+                node.start,
+                node.end,
+                node.indent + 2,
+                head_keep,
+                Some(node.is_array),
+                out,
+            );
+        }
+        return;
+    }
+
+    // 无大子容器（如超长扁平对象或长原始值数组）：保留开头预览行 + 中间树状省略行 + 结尾闭合行
+    let head_keep = (threshold / 3).clamp(4, 8);
+    push_preview_fold(
+        block_id,
+        node.start,
+        node.end,
+        node.indent + 2,
+        head_keep,
+        Some(node.is_array),
+        out,
+    );
+}
+
+/// 为超长块构建「树状中间预览折叠」的行映射槽；若未能产生折叠（或全部已手动展开）则返回 `None`。
+fn build_tree_folded_slots(
+    block: &FormattedBlock,
+    threshold: usize,
+    expanded_set: &HashSet<&str>,
+) -> Option<(Vec<VisibleSlot>, usize)> {
+    let lines = &block.lines;
+    let containers = detect_json_containers(lines);
+    let mut regions: Vec<FoldRegion> = Vec::new();
+
+    // 1. 优先按顶层 JSON 根容器分别生成树状折叠区间
+    let roots: Vec<&JsonContainer> = containers.iter().filter(|c| c.depth == 0).collect();
+    for root in &roots {
+        let span = root.end.saturating_sub(root.start) + 1;
+        if root.is_headers {
+            // 请求/响应 Headers 超过 6 行时单独折成树节点，避免挤占首屏
+            if span > 6 {
+                push_container_fold(&block.block_id, root, &mut regions);
+            }
+        } else if span > threshold {
+            collect_json_tree_folds(&block.block_id, root, &containers, threshold, &mut regions);
+        }
+    }
+
+    // 2. 兜底处理非 JSON 的超长正文段（如超长堆栈或纯文本响应）
+    if regions.is_empty() {
+        let mut idx = 0usize;
+        while idx < lines.len() {
+            if lines[idx].role != LineRole::Body {
+                idx += 1;
+                continue;
+            }
+            let start = idx;
+            while idx < lines.len() && lines[idx].role == LineRole::Body {
+                idx += 1;
+            }
+            let end = idx - 1;
+            if end - start + 1 > threshold {
+                let head_keep = (threshold / 3).clamp(4, 8);
+                push_preview_fold(
+                    &block.block_id,
+                    start,
+                    end,
+                    2,
+                    head_keep,
+                    None,
+                    &mut regions,
+                );
+            }
+        }
+    }
+
+    if regions.is_empty() {
+        return None;
+    }
+
+    regions.sort_by_key(|r| r.hide_start);
+    // 去重/防重叠保护
+    let mut clean_regions: Vec<FoldRegion> = Vec::with_capacity(regions.len());
+    let mut last_end = 0usize;
+    for r in regions {
+        if r.hide_start >= last_end && r.hide_end > r.hide_start {
+            last_end = r.hide_end;
+            clean_regions.push(r);
+        }
+    }
+    if clean_regions.is_empty() {
+        return None;
+    }
+
+    let mut slots: Vec<VisibleSlot> = Vec::with_capacity(lines.len().min(64));
+    let mut hidden_total = 0usize;
+    let mut region_cursor = 0usize;
+    let mut i = 0usize;
+    // 记录已被局部展开的节点起始行，便于前端在对应行展示 `▾` 一键折回
+    let mut expanded_starts: HashMap<usize, String> = HashMap::new();
+    for r in &clean_regions {
+        if expanded_set.contains(r.fold_id.as_str()) {
+            expanded_starts.insert(r.start_line, r.fold_id.clone());
+        }
+    }
+
+    while i < lines.len() {
+        while region_cursor < clean_regions.len() && clean_regions[region_cursor].hide_end <= i {
+            region_cursor += 1;
+        }
+        if region_cursor < clean_regions.len() {
+            let r = &clean_regions[region_cursor];
+            if i == r.hide_start && !expanded_set.contains(r.fold_id.as_str()) {
+                let hidden = r.hide_end - r.hide_start;
+                hidden_total += hidden;
+                let pad = " ".repeat(r.indent.min(24));
+                slots.push(VisibleSlot::Fold {
+                    fold_id: r.fold_id.clone(),
+                    text: format!("│ {pad}{}", r.preview_prefix),
+                    hidden_lines: hidden,
+                });
+                i = r.hide_end;
+                region_cursor += 1;
+                continue;
+            }
+        }
+        slots.push(VisibleSlot::Orig {
+            line_idx: i,
+            expanded_fold_id: expanded_starts.get(&i).cloned(),
+        });
+        i += 1;
+    }
+
+    Some((slots, hidden_total))
 }
 
 pub struct StreamSnapshot {
@@ -253,16 +623,55 @@ impl StreamSnapshot {
         self.entries.len()
     }
 
-    fn visible_line(entry: &SnapshotEntry, local_idx: usize) -> &BlockLine {
-        if entry.collapsed {
-            let total = entry.block.lines.len();
-            match local_idx {
-                0 => &entry.block.lines[0],
-                1 => &entry.block.lines[1.min(total - 1)],
-                _ => &entry.block.lines[total - 1],
+    fn resolve_line(
+        entry: &SnapshotEntry,
+        local_idx: usize,
+    ) -> (LineRole, &str, usize, Option<&str>, bool) {
+        match &entry.view {
+            CollapseView::Expanded => {
+                let line = &entry.block.lines[local_idx];
+                (line.role, line.text.as_str(), 0, None, false)
             }
-        } else {
-            &entry.block.lines[local_idx]
+            CollapseView::Compact => {
+                let total = entry.block.lines.len();
+                let line = match local_idx {
+                    0 => &entry.block.lines[0],
+                    1 => &entry.block.lines[1.min(total - 1)],
+                    _ => &entry.block.lines[total - 1],
+                };
+                let hidden = if line.role == LineRole::Header {
+                    entry.hidden_lines
+                } else {
+                    0
+                };
+                (line.role, line.text.as_str(), hidden, None, false)
+            }
+            CollapseView::TreeFolded { slots } => match &slots[local_idx] {
+                VisibleSlot::Orig {
+                    line_idx,
+                    expanded_fold_id,
+                } => {
+                    let line = &entry.block.lines[*line_idx];
+                    (
+                        line.role,
+                        line.text.as_str(),
+                        0,
+                        expanded_fold_id.as_deref(),
+                        expanded_fold_id.is_some(),
+                    )
+                }
+                VisibleSlot::Fold {
+                    fold_id,
+                    text,
+                    hidden_lines,
+                } => (
+                    LineRole::Fold,
+                    text.as_str(),
+                    *hidden_lines,
+                    Some(fold_id.as_str()),
+                    false,
+                ),
+            },
         }
     }
 
@@ -297,11 +706,13 @@ impl StreamSnapshot {
             let block_len = entry.visible_lines;
             let block_end = block_start + block_len;
             let take_end = end_line.min(block_end);
+            let is_compact = matches!(entry.view, CollapseView::Compact);
 
             for line_no in cursor..take_end {
                 let local_idx = line_no - block_start;
-                let line = Self::visible_line(entry, local_idx);
-                let is_header = line.role == LineRole::Header;
+                let (role, text, hidden_lines, fold_id, can_fold_node) =
+                    Self::resolve_line(entry, local_idx);
+                let is_header = role == LineRole::Header;
                 lines.push(StreamLine {
                     line_index: line_no,
                     block_id: block.block_id.clone(),
@@ -309,20 +720,22 @@ impl StreamSnapshot {
                     block_line_count: block_len,
                     kind: block.kind.clone(),
                     level: block.level.clone(),
-                    role: line.role,
-                    text: line.text.clone(),
+                    role,
+                    text: text.to_string(),
                     occurred_at: block.occurred_at.clone(),
                     session_id: block.session_id.clone(),
                     entry_id: block.entry_id.clone(),
                     run_id: block.run_id.clone(),
                     event_id: block.event_id.clone(),
-                    remote_body: if line.role == LineRole::Remote || is_header {
+                    remote_body: if role == LineRole::Remote || is_header {
                         block.remote_body.clone()
                     } else {
                         None
                     },
-                    collapsed: entry.collapsed,
-                    hidden_lines: if is_header { entry.hidden_lines } else { 0 },
+                    collapsed: is_compact,
+                    hidden_lines,
+                    fold_id: fold_id.map(String::from),
+                    can_fold_node,
                     pair_line: if is_header { entry.pair_line } else { None },
                     pair_label: if is_header {
                         entry.pair_label.clone()
@@ -364,11 +777,11 @@ impl StreamSnapshot {
             }
             let block_start = self.prefix_lines[idx];
             for local_idx in 0..entry.visible_lines {
-                let line = Self::visible_line(entry, local_idx);
-                if matches!(line.role, LineRole::Top | LineRole::Bottom) {
+                let (role, text, _, _, _) = Self::resolve_line(entry, local_idx);
+                if matches!(role, LineRole::Top | LineRole::Bottom | LineRole::Fold) {
                     continue;
                 }
-                if line.text.to_lowercase().contains(&needle_lower) {
+                if text.to_lowercase().contains(&needle_lower) {
                     if line_indices.len() >= MAX_STREAM_MATCHES {
                         limited = true;
                         return StreamMatches {
@@ -637,25 +1050,36 @@ impl StreamCache {
         for block in blocks {
             let full_lines = block.line_count();
             let collapsible = full_lines > 3;
-            let body_lines = block
-                .lines
-                .iter()
-                .filter(|line| line.role == LineRole::Body)
-                .count();
-            let auto_collapsed =
-                auto_collapse_lines.is_some_and(|threshold| body_lines > threshold);
-            let collapsed = collapsible
-                && !expanded_set.contains(block.block_id.as_str())
-                && (query.compact_all
-                    || collapsed_set.contains(block.block_id.as_str())
-                    || auto_collapsed);
-            let visible_lines = if collapsed { 3 } else { full_lines };
-            let hidden_lines = full_lines.saturating_sub(visible_lines);
+            let manually_expanded_all = expanded_set.contains(block.block_id.as_str());
+            let manual_compact = collapsible
+                && !manually_expanded_all
+                && (query.compact_all || collapsed_set.contains(block.block_id.as_str()));
+
+            let (view, visible_lines, hidden_lines) = if manual_compact {
+                (CollapseView::Compact, 3, full_lines.saturating_sub(3))
+            } else if collapsible
+                && !manually_expanded_all
+                && let Some(threshold) = auto_collapse_lines
+                && block
+                    .lines
+                    .iter()
+                    .filter(|line| line.role == LineRole::Body)
+                    .count()
+                    > threshold
+                && let Some((slots, hidden)) =
+                    build_tree_folded_slots(&block, threshold, &expanded_set)
+            {
+                let vis = slots.len();
+                (CollapseView::TreeFolded { slots }, vis, hidden)
+            } else {
+                (CollapseView::Expanded, full_lines, 0)
+            };
+
             total += visible_lines;
             prefix_lines.push(total);
             entries.push(SnapshotEntry {
                 block,
-                collapsed,
+                view,
                 visible_lines,
                 hidden_lines,
                 pair_line: None,
@@ -1856,10 +2280,17 @@ mod tests {
     #[test]
     fn auto_collapses_long_json_blocks_and_allows_per_block_manual_expand() {
         let mut cache = StreamCache::default();
-        let mut big_obj = serde_json::Map::new();
-        for idx in 0..30 {
-            big_obj.insert(format!("field_{idx}"), json!(idx));
-        }
+        let items: Vec<Value> = (0..40)
+            .map(|idx| json!({ "id": idx, "name": format!("order-{idx}") }))
+            .collect();
+        let payload = json!({
+            "code": 0,
+            "msg": "success",
+            "data": {
+                "total": 40,
+                "items": items
+            }
+        });
         let net = vec![sample_network_entry(
             "big-json",
             "2026-11-30T01:30:10.000Z",
@@ -1867,11 +2298,11 @@ mod tests {
             json!({
                 "kind": "text",
                 "type": "application/json",
-                "text": Value::Object(big_obj).to_string()
+                "text": payload.to_string()
             }),
         )];
 
-        // 设置正文自动折叠阈值为 12 行，超长 JSON 响应块自动折叠为 3 行摘要
+        // 设置正文自动折叠阈值为 12 行：保留外层 code/msg/total 字段，仅将超长 items 数组像树一样中间折叠
         let snap_auto = cache
             .build_snapshot(
                 &Scope::Network {
@@ -1886,24 +2317,33 @@ mod tests {
                 },
             )
             .unwrap();
-        let res_entry = snap_auto
-            .entries
+        let page = snap_auto.slice(0, 100, 1);
+        let res_lines: Vec<&StreamLine> = page
+            .lines
             .iter()
-            .find(|e| e.block.kind == "http-response")
-            .unwrap();
-        assert!(res_entry.collapsed);
-        assert_eq!(res_entry.visible_lines, 3);
-        assert!(res_entry.hidden_lines > 20);
+            .filter(|l| l.kind == "http-response")
+            .collect();
+        // 绝不会整块压成 3 行，而是保留关键外层字段并插入树状中间折叠行
+        assert!(res_lines.len() > 6);
+        assert!(res_lines.iter().any(|l| l.text.contains("\"code\": 0")));
+        assert!(res_lines.iter().any(|l| l.text.contains("\"total\": 40")));
+        let fold_row = res_lines
+            .iter()
+            .find(|l| l.role == LineRole::Fold)
+            .expect("应生成树状中间折叠行");
+        assert!(fold_row.hidden_lines > 100);
+        let fold_id = fold_row.fold_id.clone().expect("折叠行应携带局部 fold_id");
+
         // 复制折叠块依然返回完整原文
         assert!(
             snap_auto
-                .block_text(&res_entry.block.block_id)
+                .block_text(&fold_row.block_id)
                 .unwrap()
-                .contains("field_29")
+                .contains("order-39")
         );
 
-        // 手动将该块加入 expanded_blocks 后仅展开该单块
-        let snap_expanded = cache
+        // 点击该树状折叠行（仅将该 fold_id 加入 expanded_blocks）选择性展开该子树，且首行提供再折回标记
+        let snap_node_expanded = cache
             .build_snapshot(
                 &Scope::Network {
                     id: "live-auto".into(),
@@ -1913,17 +2353,23 @@ mod tests {
                 &[],
                 &StreamQuery {
                     auto_collapse_lines: Some(12),
-                    expanded_blocks: vec![res_entry.block.block_id.clone()],
+                    expanded_blocks: vec![fold_id.clone()],
                     ..StreamQuery::default()
                 },
             )
             .unwrap();
-        let expanded_entry = snap_expanded
-            .entries
+        let exp_page = snap_node_expanded.slice(0, 300, 2);
+        let exp_res: Vec<&StreamLine> = exp_page
+            .lines
             .iter()
-            .find(|e| e.block.kind == "http-response")
-            .unwrap();
-        assert!(!expanded_entry.collapsed);
-        assert!(expanded_entry.visible_lines > 30);
+            .filter(|l| l.kind == "http-response")
+            .collect();
+        assert!(exp_res.iter().all(|l| l.role != LineRole::Fold));
+        assert!(exp_res.iter().any(|l| l.text.contains("order-39")));
+        assert!(
+            exp_res
+                .iter()
+                .any(|l| l.can_fold_node && l.fold_id.as_deref() == Some(fold_id.as_str()))
+        );
     }
 }

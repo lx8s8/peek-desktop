@@ -5991,3 +5991,68 @@ dialog::backdrop {
 .mirror-resize-handle:hover {
   background: color-mix(in srgb, var(--accent) 45%, transparent);
 }
+.mirror-disconnect-reason {
+  max-width: 260px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #ffffff14;
+  color: #f6c9a5;
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+
+/* === 控制台 JSON 树状中间折叠行 === */
+.stream-line.is-fold-action {
+  cursor: pointer;
+}
+.stream-line.is-fold-action:hover {
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+}
+.stream-fold-btn.is-tree-node {
+  color: var(--accent);
+}
+.stream-fold-indent {
+  color: var(--muted);
+  white-space: pre;
+}
+.stream-tree-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 17px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--panel));
+  color: var(--accent);
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.stream-tree-fold-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.stream-tree-fold-btn:hover .stream-tree-fold-cta {
+  color: #fff;
+  opacity: 0.92;
+}
+.stream-tree-fold-symbol {
+  font-weight: 600;
+}
+.stream-tree-fold-cta {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 10px;
+  opacity: 0.85;
+}
+.stream-tree-fold-hint {
+  margin-left: 8px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 10px;
+  color: var(--muted);
+  opacity: 0.78;
+}

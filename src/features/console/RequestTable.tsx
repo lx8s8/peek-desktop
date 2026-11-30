@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   flexRender,
@@ -30,6 +37,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/button";
+import { useCommand } from "../../lib/commands/react";
 import { api } from "../../lib/ipc/client";
 import type {
   BizErrorRule,
@@ -120,12 +128,14 @@ export function RequestTable({
   afterSeq,
   clearMarkSeq,
   clearEvictedCount = 0,
+  following = false,
   selectedId,
   compareAnchor,
   onSelect,
   onCount,
   onMeta,
   onHosts,
+  onFollowingChange,
   onSortChange,
   onRestoreHistory,
   onDismissClear,
@@ -160,12 +170,14 @@ export function RequestTable({
   afterSeq?: number | null;
   clearMarkSeq?: number | null;
   clearEvictedCount?: number;
+  following?: boolean;
   selectedId?: string;
   compareAnchor?: CompareAnchorRef | null;
   onSelect: (entry: EntryRow) => void;
   onCount: (count: number) => void;
   onMeta?: (meta: RequestTableMeta) => void;
   onHosts?: (hosts: string[]) => void;
+  onFollowingChange?: (following: boolean) => void;
   onSortChange?: (field: RequestSortField | null, dir: SortDirection) => void;
   onRestoreHistory?: () => void;
   onDismissClear?: () => void;
@@ -213,8 +225,13 @@ export function RequestTable({
   const navRevision = useRef(0);
   const loadedSessionRef = useRef<string | null>(null);
   const lastRetryRef = useRef(0);
+  const ignoreScroll = useRef(false);
+  const [pausedBaseTotal, setPausedBaseTotal] = useState(0);
   const callbacksRef = useRef({ onCount, onMeta, onHosts, onError });
   callbacksRef.current = { onCount, onMeta, onHosts, onError };
+  const isTimeOrdered = !sortBy || sortBy === "time";
+  const latestAtTop = sortBy === "time" && sortDir === "desc";
+  const effectiveFollowing = following && isTimeOrdered;
   const [failure, setFailure] = useState(false);
   const [sortStatus, setSortStatus] = useState("");
   const [tableLayout, setTableLayout] = useState<RequestTableLayoutPrefs>(() =>
@@ -311,6 +328,7 @@ export function RequestTable({
 
   useEffect(() => {
     setOffset(0);
+    setPausedBaseTotal(0);
     if (loadedSessionRef.current !== sessionId) {
       setPage({ total: 0, offset: 0, rows: [], revision: 0 });
       setLoading(true);
@@ -337,6 +355,80 @@ export function RequestTable({
   useEffect(() => {
     setOffset(Math.max(0, Math.floor(start / 100) * 100 - 100));
   }, [start]);
+
+  const pauseFollowing = useCallback(() => {
+    if (!following || !onFollowingChange) return;
+    setPausedBaseTotal(page.total);
+    onFollowingChange(false);
+  }, [following, onFollowingChange, page.total]);
+
+  const resumeFollowing = useCallback(() => {
+    if (!onFollowingChange) return;
+    if (!isTimeOrdered) {
+      onSortChange?.(null, "desc");
+    }
+    setPausedBaseTotal(page.total);
+    onFollowingChange(true);
+    if (page.total > 0) {
+      ignoreScroll.current = true;
+      if (latestAtTop && isTimeOrdered) {
+        setOffset(0);
+        virtualizer.scrollToIndex(0, { align: "start" });
+      } else {
+        const tailOffset = Math.max(
+          0,
+          Math.floor((page.total - 1) / 100) * 100 - 100,
+        );
+        setOffset(tailOffset);
+        virtualizer.scrollToIndex(page.total - 1, { align: "end" });
+      }
+      window.setTimeout(() => {
+        ignoreScroll.current = false;
+      }, 120);
+    }
+  }, [
+    isTimeOrdered,
+    latestAtTop,
+    onFollowingChange,
+    onSortChange,
+    page.total,
+    virtualizer,
+  ]);
+
+  useCommand(
+    "view.follow",
+    () => {
+      if (following) pauseFollowing();
+      else resumeFollowing();
+    },
+    !!onFollowingChange,
+  );
+
+  // 开启「追踪最新」后，有新请求到达或列表总数变化时自动滚动至最新端并同步尾部窗口分页
+  useLayoutEffect(() => {
+    if (!effectiveFollowing || page.total === 0) return;
+    ignoreScroll.current = true;
+    if (latestAtTop) {
+      virtualizer.scrollToIndex(0, { align: "start" });
+    } else {
+      const tailOffset = Math.max(
+        0,
+        Math.floor((page.total - 1) / 100) * 100 - 100,
+      );
+      setOffset((prev) => (prev === tailOffset ? prev : tailOffset));
+      virtualizer.scrollToIndex(page.total - 1, { align: "end" });
+    }
+    const timer = window.setTimeout(() => {
+      ignoreScroll.current = false;
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [effectiveFollowing, latestAtTop, page.total, virtualizer]);
+
+  useEffect(() => {
+    if (following) {
+      setPausedBaseTotal(page.total);
+    }
+  }, [following, page.total]);
 
   useEffect(() => {
     if (!menu) return;
@@ -794,6 +886,7 @@ export function RequestTable({
 
   async function move(delta: number, absolute?: number) {
     if (page.total === 0) return;
+    pauseFollowing();
     const localIndex = page.rows.findIndex((row) => row.id === selectedId);
     const next = Math.max(
       0,
@@ -999,152 +1092,197 @@ export function RequestTable({
           <Columns3 size={12} />
         </button>
       </div>
-      <div className="table-scroll" ref={scroll} aria-busy={loading}>
-        {failure ? (
-          <div className="table-empty">
-            <p>{t("unexpected", { error: "query" })}</p>
-            <button onClick={() => setRetry((value) => value + 1)}>
-              {t("retry")}
-            </button>
-          </div>
-        ) : page.total === 0 ? (
-          <div className="table-empty">
-            {afterSeq != null && !loading ? <Eraser /> : <SearchX />}
-            <h2>
-              {t(
-                loading
-                  ? "loading"
-                  : afterSeq != null &&
-                      !search &&
-                      filter === "all" &&
-                      !hostFilter &&
-                      !methodFilter &&
-                      !statusFilter &&
-                      (excludePatterns?.length ?? 0) === 0
-                    ? "networkClearedEmpty"
-                    : search ||
-                        filter !== "all" ||
-                        hostFilter ||
-                        methodFilter ||
-                        statusFilter ||
-                        (excludePatterns?.length ?? 0) > 0
-                      ? "noMatches"
-                      : "emptySession",
-              )}
-            </h2>
-            {!loading && (
-              <p>
-                {afterSeq != null &&
-                !search &&
-                filter === "all" &&
-                !hostFilter &&
-                !methodFilter &&
-                !statusFilter &&
-                (excludePatterns?.length ?? 0) === 0
-                  ? clearEvictedCount > 0 && (page.hiddenCount ?? 0) > 0
-                    ? t("networkClearedWithEvictedHint", {
-                        retained: page.hiddenCount ?? 0,
-                        evicted: clearEvictedCount,
-                      })
-                    : clearEvictedCount > 0 && (page.hiddenCount ?? 0) === 0
-                      ? t("networkClearedAllEvictedHint", {
+      <div className="diagnostic-viewport-wrap">
+        <div
+          className="table-scroll"
+          ref={scroll}
+          aria-busy={loading}
+          onWheel={(event) => {
+            if (!effectiveFollowing) return;
+            if (latestAtTop ? event.deltaY > 0 : event.deltaY < 0) {
+              pauseFollowing();
+            }
+          }}
+          onScroll={() => {
+            const el = scroll.current;
+            if (!el || !effectiveFollowing || ignoreScroll.current) return;
+            if (latestAtTop) {
+              if (el.scrollTop > 64) pauseFollowing();
+            } else if (el.scrollHeight - el.scrollTop - el.clientHeight > 64) {
+              pauseFollowing();
+            }
+          }}
+        >
+          {failure ? (
+            <div className="table-empty">
+              <p>{t("unexpected", { error: "query" })}</p>
+              <button onClick={() => setRetry((value) => value + 1)}>
+                {t("retry")}
+              </button>
+            </div>
+          ) : page.total === 0 ? (
+            <div className="table-empty">
+              {afterSeq != null && !loading ? <Eraser /> : <SearchX />}
+              <h2>
+                {t(
+                  loading
+                    ? "loading"
+                    : afterSeq != null &&
+                        !search &&
+                        filter === "all" &&
+                        !hostFilter &&
+                        !methodFilter &&
+                        !statusFilter &&
+                        (excludePatterns?.length ?? 0) === 0
+                      ? "networkClearedEmpty"
+                      : search ||
+                          filter !== "all" ||
+                          hostFilter ||
+                          methodFilter ||
+                          statusFilter ||
+                          (excludePatterns?.length ?? 0) > 0
+                        ? "noMatches"
+                        : "emptySession",
+                )}
+              </h2>
+              {!loading && (
+                <p>
+                  {afterSeq != null &&
+                  !search &&
+                  filter === "all" &&
+                  !hostFilter &&
+                  !methodFilter &&
+                  !statusFilter &&
+                  (excludePatterns?.length ?? 0) === 0
+                    ? clearEvictedCount > 0 && (page.hiddenCount ?? 0) > 0
+                      ? t("networkClearedWithEvictedHint", {
+                          retained: page.hiddenCount ?? 0,
                           evicted: clearEvictedCount,
                         })
-                      : t("networkClearedHint")
-                  : t(
-                      search ||
-                        filter !== "all" ||
-                        hostFilter ||
-                        methodFilter ||
-                        statusFilter ||
-                        (excludePatterns?.length ?? 0) > 0
-                        ? "noMatchesHint"
-                        : live
-                          ? "liveEmptyHint"
-                          : "emptySessionHint",
-                    )}
-              </p>
-            )}
-            {!loading &&
-              afterSeq != null &&
-              (page.hiddenCount ?? 0) > 0 &&
-              onRestoreHistory && (
-                <Button size="sm" onClick={onRestoreHistory}>
-                  <RotateCcw size={12} />
-                  {t("networkShowHistory", { count: page.hiddenCount ?? 0 })}
-                </Button>
-              )}
-            {!loading &&
-              afterSeq != null &&
-              (page.hiddenCount ?? 0) === 0 &&
-              clearEvictedCount > 0 &&
-              onDismissClear && (
-                <Button size="sm" variant="ghost" onClick={onDismissClear}>
-                  {t("networkClearDismiss")}
-                </Button>
-              )}
-          </div>
-        ) : (
-          <div
-            className="virtual-space"
-            style={{ height: virtualizer.getTotalSize() }}
-          >
-            {items.map((item) => {
-              const row = table.getRowModel().rows[item.index - page.offset];
-              const isBeforeClear =
-                afterSeq == null &&
-                clearMarkSeq != null &&
-                row != null &&
-                row.original.seq != null &&
-                row.original.seq <= clearMarkSeq;
-              return row ? (
-                <div
-                  key={row.id}
-                  role="row"
-                  aria-rowindex={item.index + 2}
-                  aria-selected={row.id === selectedId}
-                  className={`table-row table-grid ${row.id === selectedId ? "selected" : ""}${row.original.pinned ? " is-pinned-row" : ""}${isBeforeClear ? " is-before-clear" : ""}`}
-                  style={{
-                    transform: `translateY(${item.start}px)`,
-                    gridTemplateColumns,
-                  }}
-                  onClick={() => {
-                    ++navRevision.current;
-                    onSelect(row.original);
-                    scroll.current?.parentElement?.focus();
-                  }}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    onSelect(row.original);
-                    const x = Math.min(event.clientX, window.innerWidth - 210);
-                    const y = Math.min(event.clientY, window.innerHeight - 310);
-                    setMenu({
-                      x: Math.max(8, x),
-                      y: Math.max(8, y),
-                      entry: row.original,
-                    });
-                  }}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <div role="gridcell" key={cell.id}>
-                      {flexRender(
-                        cell.column.columnDef.cell,
-                        cell.getContext(),
+                      : clearEvictedCount > 0 && (page.hiddenCount ?? 0) === 0
+                        ? t("networkClearedAllEvictedHint", {
+                            evicted: clearEvictedCount,
+                          })
+                        : t("networkClearedHint")
+                    : t(
+                        search ||
+                          filter !== "all" ||
+                          hostFilter ||
+                          methodFilter ||
+                          statusFilter ||
+                          (excludePatterns?.length ?? 0) > 0
+                          ? "noMatchesHint"
+                          : live
+                            ? "liveEmptyHint"
+                            : "emptySessionHint",
                       )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div
-                  key={`loading-${item.index}`}
-                  className="table-row placeholder"
-                  style={{ transform: `translateY(${item.start}px)` }}
-                >
-                  {t("loading")}
-                </div>
-              );
-            })}
-          </div>
+                </p>
+              )}
+              {!loading &&
+                afterSeq != null &&
+                (page.hiddenCount ?? 0) > 0 &&
+                onRestoreHistory && (
+                  <Button size="sm" onClick={onRestoreHistory}>
+                    <RotateCcw size={12} />
+                    {t("networkShowHistory", { count: page.hiddenCount ?? 0 })}
+                  </Button>
+                )}
+              {!loading &&
+                afterSeq != null &&
+                (page.hiddenCount ?? 0) === 0 &&
+                clearEvictedCount > 0 &&
+                onDismissClear && (
+                  <Button size="sm" variant="ghost" onClick={onDismissClear}>
+                    {t("networkClearDismiss")}
+                  </Button>
+                )}
+            </div>
+          ) : (
+            <div
+              className="virtual-space"
+              style={{ height: virtualizer.getTotalSize() }}
+            >
+              {items.map((item) => {
+                const row = table.getRowModel().rows[item.index - page.offset];
+                const isBeforeClear =
+                  afterSeq == null &&
+                  clearMarkSeq != null &&
+                  row != null &&
+                  row.original.seq != null &&
+                  row.original.seq <= clearMarkSeq;
+                return row ? (
+                  <div
+                    key={row.id}
+                    role="row"
+                    aria-rowindex={item.index + 2}
+                    aria-selected={row.id === selectedId}
+                    className={`table-row table-grid ${row.id === selectedId ? "selected" : ""}${row.original.pinned ? " is-pinned-row" : ""}${isBeforeClear ? " is-before-clear" : ""}`}
+                    style={{
+                      transform: `translateY(${item.start}px)`,
+                      gridTemplateColumns,
+                    }}
+                    onClick={() => {
+                      ++navRevision.current;
+                      onSelect(row.original);
+                      scroll.current?.parentElement?.focus();
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      onSelect(row.original);
+                      const x = Math.min(
+                        event.clientX,
+                        window.innerWidth - 210,
+                      );
+                      const y = Math.min(
+                        event.clientY,
+                        window.innerHeight - 310,
+                      );
+                      setMenu({
+                        x: Math.max(8, x),
+                        y: Math.max(8, y),
+                        entry: row.original,
+                      });
+                    }}
+                  >
+                    {row.getVisibleCells().map((cell) => (
+                      <div role="gridcell" key={cell.id}>
+                        {flexRender(
+                          cell.column.columnDef.cell,
+                          cell.getContext(),
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div
+                    key={`loading-${item.index}`}
+                    className="table-row placeholder"
+                    style={{ transform: `translateY(${item.start}px)` }}
+                  >
+                    {t("loading")}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {onFollowingChange && !effectiveFollowing && page.total > 0 && (
+          <button
+            type="button"
+            className="stream-jump-fab"
+            onClick={resumeFollowing}
+          >
+            {latestAtTop && isTimeOrdered ? (
+              <ArrowUp size={13} aria-hidden="true" />
+            ) : (
+              <ArrowDown size={13} aria-hidden="true" />
+            )}
+            {page.total > pausedBaseTotal
+              ? t("networkJumpNewRequests", {
+                  count: page.total - pausedBaseTotal,
+                })
+              : t("streamJumpLatest")}
+          </button>
         )}
       </div>
 

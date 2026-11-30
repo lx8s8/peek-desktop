@@ -269,7 +269,7 @@ export interface TimelinePage {
 export type StreamKindFilter = "all" | "network" | "logs" | "errors";
 export type StreamSearchMode = "filter" | "locate";
 export type StreamLineRole =
-  "top" | "header" | "meta" | "body" | "error" | "remote" | "bottom";
+  "top" | "header" | "meta" | "body" | "fold" | "error" | "remote" | "bottom";
 export interface RemoteBodyHint {
   sessionId: string;
   entryId: string;
@@ -294,6 +294,8 @@ export interface StreamLine {
   remoteBody: RemoteBodyHint | null;
   collapsed?: boolean;
   hiddenLines?: number;
+  foldId?: string | null;
+  canFoldNode?: boolean;
   pairLine?: number | null;
   pairLabel?: string | null;
 }

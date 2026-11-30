@@ -46,6 +46,7 @@ import {
   encodeSetClipboardPaste,
   encodeTouchEvent,
   mapBrowserKeyToAndroidKeycode,
+  parseWsSessionMeta,
   parseWsVideoFrame,
 } from "./h264Avcc";
 
@@ -55,6 +56,7 @@ export interface AndroidMirrorPanelProps {
   onWidthChange: (width: number) => void;
   onWidthCommit: (width: number) => void;
   onSwitchDevice: () => void;
+  onReconnect?: () => Promise<void>;
   onStop: () => void;
   onNotice: (text: string, error?: boolean) => void;
 }
@@ -68,6 +70,7 @@ export function AndroidMirrorPanel({
   onWidthChange,
   onWidthCommit,
   onSwitchDevice,
+  onReconnect,
   onStop,
   onNotice,
 }: AndroidMirrorPanelProps) {
@@ -86,6 +89,7 @@ export function AndroidMirrorPanel({
   widthRef.current = width;
 
   const [streamState, setStreamState] = useState<StreamState>("connecting");
+  const [disconnectReason, setDisconnectReason] = useState<string>("");
   const [resolution, setResolution] = useState<{ w: number; h: number }>({
     w: session.width,
     h: session.height,
@@ -117,6 +121,7 @@ export function AndroidMirrorPanel({
     waitingKeyRef.current = true;
     activeDescRef.current = null;
     setStreamState("connecting");
+    setDisconnectReason("");
     setResolution({ w: session.width, h: session.height });
 
     const decoder = new VideoDecoder({
@@ -182,6 +187,11 @@ export function AndroidMirrorPanel({
 
     ws.onmessage = (event) => {
       if (disposed || !(event.data instanceof ArrayBuffer)) return;
+      const meta = parseWsSessionMeta(event.data);
+      if (meta) {
+        setResolution({ w: meta.width, h: meta.height });
+        return;
+      }
       const parsed = parseWsVideoFrame(event.data);
       if (!parsed) return;
 
@@ -228,8 +238,13 @@ export function AndroidMirrorPanel({
     ws.onerror = () => {
       if (!disposed) setStreamState("disconnected");
     };
-    ws.onclose = () => {
-      if (!disposed) setStreamState("disconnected");
+    ws.onclose = (event) => {
+      if (!disposed) {
+        if (event.reason) {
+          setDisconnectReason(event.reason);
+        }
+        setStreamState("disconnected");
+      }
     };
 
     return () => {
@@ -295,8 +310,6 @@ export function AndroidMirrorPanel({
         screenWidth: mapped.w,
         screenHeight: mapped.h,
         pressure: 1,
-        actionButton: 1,
-        buttons: 1,
       }),
     );
   };
@@ -313,8 +326,6 @@ export function AndroidMirrorPanel({
         screenWidth: mapped.w,
         screenHeight: mapped.h,
         pressure: 1,
-        actionButton: 0,
-        buttons: 1,
       }),
     );
   };
@@ -339,8 +350,6 @@ export function AndroidMirrorPanel({
         screenWidth: mapped.w,
         screenHeight: mapped.h,
         pressure: 0,
-        actionButton: 1,
-        buttons: 0,
       }),
     );
   };
@@ -599,11 +608,24 @@ export function AndroidMirrorPanel({
             ) : streamState === "disconnected" ? (
               <>
                 <p>{t("androidMirrorDisconnected")}</p>
+                {disconnectReason && (
+                  <small className="mirror-disconnect-reason">
+                    {disconnectReason}
+                  </small>
+                )}
                 <div className="mirror-overlay-actions">
                   <Button
                     size="sm"
                     variant="primary"
-                    onClick={() => setReconnectTick((v) => v + 1)}
+                    onClick={() => {
+                      if (onReconnect) {
+                        setStreamState("connecting");
+                        setDisconnectReason("");
+                        void onReconnect();
+                      } else {
+                        setReconnectTick((v) => v + 1);
+                      }
+                    }}
                   >
                     <RefreshCw size={12} aria-hidden="true" />
                     {t("androidMirrorReconnect")}

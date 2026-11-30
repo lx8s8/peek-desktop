@@ -211,17 +211,34 @@ it("renders full stream lines, copies a block without flutter prefix, and auto-l
   expect(onError).not.toHaveBeenCalled();
 });
 
-it("persists auto-collapse line threshold and expands an auto-collapsed block inline while selecting it", async () => {
+it("persists auto-collapse line threshold and selectively expands tree-folded JSON nodes while keeping block preview selectable", async () => {
   localStorage.clear();
   const lines: StreamLine[] = [
-    makeLine(0, { role: "top", text: "┌──────────", collapsed: true }),
+    makeLine(0, { role: "top", text: "┌──────────", blockLineCount: 7 }),
     makeLine(1, {
       role: "header",
       text: "│ [http-response] | 09:30:11 120ms | [GET] https://api.example.test/list",
-      collapsed: true,
-      hiddenLines: 64,
+      blockLineCount: 7,
     }),
-    makeLine(2, { role: "bottom", text: "└──────────", collapsed: true }),
+    makeLine(2, {
+      role: "body",
+      text: "│ Data: {",
+      blockLineCount: 7,
+    }),
+    makeLine(3, {
+      role: "body",
+      text: '│   "code": 0,',
+      blockLineCount: 7,
+    }),
+    makeLine(4, {
+      role: "fold",
+      text: "│     [ … ]",
+      foldId: "res:live-1:req-1#f:4",
+      hiddenLines: 64,
+      blockLineCount: 7,
+    }),
+    makeLine(5, { role: "body", text: "│ }", blockLineCount: 7 }),
+    makeLine(6, { role: "bottom", text: "└──────────", blockLineCount: 7 }),
   ];
   vi.mocked(api.stream).mockImplementation(async (_scope, query) => ({
     totalLines: lines.length,
@@ -265,13 +282,19 @@ it("persists auto-collapse line threshold and expands an auto-collapsed block in
     ),
   );
 
-  // 点击折叠胶囊按钮可原位展开单块并同步选中以便右侧看原始数据
-  fireEvent.click(screen.getByRole("button", { name: /\+64 行已折叠/ }));
-  expect(onViewChange).toHaveBeenCalledWith(
-    expect.objectContaining({ expandedBlocks: ["res:live-1:req-1"] }),
-  );
+  // 点击普通外层字段行只选中（去右侧预览），不触发展开
+  fireEvent.click(screen.getByText('"code"'));
   expect(onSelect).toHaveBeenCalledWith(
     expect.objectContaining({ blockId: "res:live-1:req-1" }),
+  );
+  expect(onViewChange).not.toHaveBeenCalledWith(
+    expect.objectContaining({ expandedBlocks: ["res:live-1:req-1#f:4"] }),
+  );
+
+  // 点击树状中间折叠按钮可选择性仅展开该局部节点并同步选中
+  fireEvent.click(screen.getByRole("button", { name: /\+64 行已折叠/ }));
+  expect(onViewChange).toHaveBeenCalledWith(
+    expect.objectContaining({ expandedBlocks: ["res:live-1:req-1#f:4"] }),
   );
   localStorage.clear();
 });

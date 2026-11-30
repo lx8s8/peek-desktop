@@ -17,6 +17,24 @@ export interface ParsedWsVideoFrame {
   payload: Uint8Array;
 }
 
+export interface ParsedWsSessionMeta {
+  width: number;
+  height: number;
+}
+
+/** 解析后端 WebSocket 下发的分辨率同步帧：[0x02, width(u32 BE), height(u32 BE)]。 */
+export function parseWsSessionMeta(
+  buffer: ArrayBuffer,
+): ParsedWsSessionMeta | null {
+  if (buffer.byteLength !== 9) return null;
+  const view = new DataView(buffer);
+  if (view.getUint8(0) !== 0x02) return null;
+  const width = view.getUint32(1, false);
+  const height = view.getUint32(5, false);
+  if (width === 0 || height === 0) return null;
+  return { width, height };
+}
+
 /** 解析后端 WebSocket 下发的二进制视频帧：[0x01, flags, pts_us(u64 BE), payload...]。 */
 export function parseWsVideoFrame(
   buffer: ArrayBuffer,
@@ -223,9 +241,9 @@ export function encodeTouchEvent(params: {
     0xffff,
   );
   const pointerId = params.pointerId ?? POINTER_ID_GENERIC_FINGER;
-  const actionButton = params.actionButton ?? 1;
-  const buttons =
-    params.buttons ?? (params.action === ANDROID_MOTION_ACTION_UP ? 0 : 1);
+  // 按 scrcpy v5 Controller.injectTouch 规范，手指触控事件不携带鼠标按键位
+  const actionButton = params.actionButton ?? 0;
+  const buttons = params.buttons ?? 0;
 
   view.setUint8(0, SCRCPY_MSG_INJECT_TOUCH);
   view.setUint8(1, params.action & 0xff);

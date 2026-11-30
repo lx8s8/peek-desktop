@@ -32,7 +32,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
+  Pause,
   PictureInPicture2,
+  Play,
   Puzzle,
   Radio,
   RefreshCw,
@@ -235,6 +237,7 @@ interface ViewState {
   hosts: string[];
   sortBy: RequestSortField | null;
   sortDir: SortDirection;
+  following: boolean;
   clearMarkSeq: number | null;
   clearActive: boolean;
   clearInitialHidden: number;
@@ -262,6 +265,7 @@ const emptyView: ViewState = {
   hosts: [],
   sortBy: null,
   sortDir: "desc",
+  following: true,
   clearMarkSeq: null,
   clearActive: false,
   clearInitialHidden: 0,
@@ -1299,13 +1303,15 @@ export default function App() {
       "language.en": i18n.language === "en",
       "view.follow":
         !!scopeId &&
-        (currentTab === "timeline"
-          ? view.timeline.following
-          : currentTab === "stream"
-            ? view.stream.following
-            : currentTab === "logs" || currentTab === "exceptions"
-              ? diagnostic.view.following
-              : false),
+        (currentTab === "network"
+          ? view.following
+          : currentTab === "timeline"
+            ? view.timeline.following
+            : currentTab === "stream"
+              ? view.stream.following
+              : currentTab === "logs" || currentTab === "exceptions"
+                ? diagnostic.view.following
+                : false),
     },
     reportError,
   );
@@ -1383,6 +1389,7 @@ export default function App() {
       clearMarkSeq: mark,
       clearActive: true,
       clearInitialHidden: active.entryCount,
+      following: true,
       selected: null,
     });
   };
@@ -1951,6 +1958,16 @@ export default function App() {
                 writeAndroidMirrorWidth(w);
               }}
               onSwitchDevice={() => setDockPickerOpen(true)}
+              onReconnect={async () => {
+                try {
+                  const next = await api.startAndroidMirror(
+                    mirrorSession.serial,
+                  );
+                  setMirrorSession(next);
+                } catch (err) {
+                  reportError(String(err));
+                }
+              }}
               onStop={() => void handleStopAndroidMirror()}
               onNotice={(text, error = false) => setNotice({ text, error })}
             />
@@ -2471,6 +2488,24 @@ export default function App() {
                                 {t("networkClear")}
                               </Button>
                             )}
+                            <Button
+                              size="sm"
+                              aria-pressed={view.following}
+                              className={view.following ? "is-following" : ""}
+                              onClick={() => commands.dispatch("view.follow")}
+                              title={t(
+                                view.following ? "pauseFollow" : "followLatest",
+                              )}
+                            >
+                              {view.following ? (
+                                <Pause size={12} />
+                              ) : (
+                                <Play size={12} />
+                              )}
+                              {t(
+                                view.following ? "pauseFollow" : "followLatest",
+                              )}
+                            </Button>
                             <span className="num-cell filter-match-count">
                               {count.toLocaleString()} {t("matches")}
                             </span>
@@ -2675,6 +2710,10 @@ export default function App() {
                         afterSeq={effectiveAfterSeq}
                         clearMarkSeq={view.clearMarkSeq}
                         clearEvictedCount={evictedHiddenCount}
+                        following={view.following}
+                        onFollowingChange={(following) =>
+                          updateView({ following })
+                        }
                         range={view.range}
                         selectedId={view.selected?.id}
                         compareAnchor={compareAnchor}
@@ -2695,7 +2734,13 @@ export default function App() {
                           )
                         }
                         onSortChange={(sortBy, sortDir) =>
-                          updateView({ sortBy, sortDir })
+                          updateView({
+                            sortBy,
+                            sortDir,
+                            ...(sortBy === "duration" || sortBy === "size"
+                              ? { following: false }
+                              : {}),
+                          })
                         }
                         onRestoreHistory={() =>
                           updateView({ clearActive: false })

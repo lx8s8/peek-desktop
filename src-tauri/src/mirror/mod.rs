@@ -1,14 +1,16 @@
 //! Android 模拟器与真机单窗口内嵌投屏控制引擎：
 //! 1. 自动探测本机 `adb` 并枚举在线 Android 模拟器/真机；
-//! 2. 自动复用或从 Genymobile 官方 Release 下载并 SHA-256 验签 `scrcpy-server-v3.2`；
+//! 2. 自动复用或从 Genymobile 官方 Release 下载并 SHA-256 验签 `scrcpy-server-v5.0.1`（完整兼容 Android 16/17）；
 //! 3. 建立 `adb forward` 隧道连接视频流与控制流，并通过仅监听 `127.0.0.1` 的一次性 Token 鉴权 WebSocket
-//!    将 H.264 视频帧与 scrcpy 二进制鼠键触控报文低延迟桥接至前端 `<canvas>`（WebCodecs 硬解）。
+//!    将 H.264 视频帧、动态分辨率元信息与 scrcpy 二进制鼠键触控报文低延迟桥接至前端 `<canvas>`（WebCodecs 硬解）。
 
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child as StdChild, Command as StdCommand, Stdio},
     sync::{Arc, Mutex},
@@ -27,21 +29,25 @@ use tokio_tungstenite::{
         Message,
         handshake::server::{ErrorResponse, Request, Response},
         http::StatusCode,
+        protocol::{CloseFrame, frame::coding::CloseCode},
     },
 };
 
-const SCRCPY_VERSION: &str = "3.2";
-const SCRCPY_SERVER_FILENAME: &str = "scrcpy-server-v3.2";
+const SCRCPY_VERSION: &str = "5.0.1";
+const SCRCPY_SERVER_FILENAME: &str = "scrcpy-server-v5.0.1";
 const SCRCPY_SERVER_URL: &str =
-    "https://github.com/Genymobile/scrcpy/releases/download/v3.2/scrcpy-server-v3.2";
+    "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1";
 const SCRCPY_SERVER_SHA256: &str =
-    "b920e0ea01936bf2482f4ba2fa985c22c13c621999e3d33b45baa5acfc1ea3d0";
+    "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536";
 const SCRCPY_REMOTE_PATH: &str = "/data/local/tmp/peek-scrcpy-server.jar";
 const MAX_SERVER_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
 const CODEC_ID_H264: u32 = 0x6832_3634;
-const PACKET_FLAG_CONFIG: u64 = 1u64 << 63;
-const PACKET_FLAG_KEY_FRAME: u64 = 1u64 << 62;
+/// scrcpy v5.x 视频包标志位（对应 Streamer.java 定义）。
+const PACKET_FLAG_SESSION: u64 = 1u64 << 63;
+const PACKET_FLAG_CONFIG: u64 = 1u64 << 62;
+const PACKET_FLAG_KEY_FRAME: u64 = 1u64 << 61;
 const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SERVER_LOG_LINES: usize = 16;
 
 /// 发现到的 Android ADB 设备 / 模拟器信息。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -257,7 +263,7 @@ fn is_valid_cached_server(path: &Path) -> bool {
     sha256_hex(&bytes) == SCRCPY_SERVER_SHA256
 }
 
-/// 准备经过 SHA-256 严格验签的 `scrcpy-server-v3.2` 文件（命中缓存直接复用，未命中自动从官方 Release 下载）。
+/// 准备经过 SHA-256 严格验签的 `scrcpy-server-v5.0.1` 文件（命中缓存直接复用，未命中自动从官方 Release 下载）。
 async fn ensure_scrcpy_server(app: &AppHandle) -> Result<PathBuf, String> {
     let target_path = server_cache_path(app)?;
     if is_valid_cached_server(&target_path) {
@@ -364,12 +370,12 @@ fn kill_std_child(holder: &Arc<Mutex<Option<StdChild>>>) {
     }
 }
 
-/// 打包下发给前端 WebSocket 的视频二进制帧：
+/// 打包下发给前端 WebSocket 的视频二进制帧（适配 scrcpy v5.x 标志位）：
 /// `[0x01, flags(bit0=config, bit1=keyframe), pts_us(u64 BE), h264_payload...]`
 pub fn pack_ws_video_frame(pts_and_flags: u64, payload: &[u8]) -> Vec<u8> {
     let is_config = (pts_and_flags & PACKET_FLAG_CONFIG) != 0;
     let is_key = (pts_and_flags & PACKET_FLAG_KEY_FRAME) != 0;
-    let pts = pts_and_flags & !(PACKET_FLAG_CONFIG | PACKET_FLAG_KEY_FRAME);
+    let pts = pts_and_flags & !(PACKET_FLAG_SESSION | PACKET_FLAG_CONFIG | PACKET_FLAG_KEY_FRAME);
     let flags = u8::from(is_config) | (u8::from(is_key) << 1);
 
     let mut out = Vec::with_capacity(10 + payload.len());
@@ -378,6 +384,27 @@ pub fn pack_ws_video_frame(pts_and_flags: u64, payload: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&pts.to_be_bytes());
     out.extend_from_slice(payload);
     out
+}
+
+/// 打包下发给前端 WebSocket 的分辨率同步帧：
+/// `[0x02, width(u32 BE), height(u32 BE)]`
+pub fn pack_ws_session_meta(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9);
+    out.push(0x02);
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out
+}
+
+/// 解析 scrcpy v5.x 的 12 字节头是否属于 SessionMeta 分辨率变更包（最高位为 1）。
+pub fn parse_v5_session_meta(hdr: &[u8; 12]) -> Option<(u32, u32)> {
+    let flags = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    if (flags & 0x8000_0000) == 0 {
+        return None;
+    }
+    let width = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+    let height = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+    Some((width, height))
 }
 
 /// 解析 WebSocket 握手请求 query 中的 token 参数并进行常量时间对比。
@@ -425,6 +452,28 @@ fn generate_random_hex(byte_len: usize) -> String {
         out.push_str(&format!("{b:02x}"));
     }
     out
+}
+
+fn last_server_error_summary(logs: &Arc<Mutex<VecDeque<String>>>) -> String {
+    let Ok(guard) = logs.lock() else {
+        return String::new();
+    };
+    let interesting = guard
+        .iter()
+        .rev()
+        .find(|line| line.contains("ERROR") || line.contains("Exception") || line.contains("Abort"))
+        .or_else(|| guard.back())
+        .cloned()
+        .unwrap_or_default();
+    let mut trimmed = interesting.trim().to_string();
+    if trimmed.len() > 110 {
+        let mut end = 110;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        trimmed.truncate(end);
+    }
+    trimmed
 }
 
 async fn teardown_running(running: RunningMirror) {
@@ -482,7 +531,7 @@ impl AndroidMirrorManager {
             };
         };
 
-        let mut cmd = std::process::Command::new(&adb);
+        let mut cmd = StdCommand::new(&adb);
         cmd.args(["devices", "-l"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -554,7 +603,7 @@ impl AndroidMirrorManager {
             "CLASSPATH={SCRCPY_REMOTE_PATH} app_process / com.genymobile.scrcpy.Server {SCRCPY_VERSION} \
              scid={scid_hex} tunnel_forward=true audio=false video_codec=h264 \
              max_size={clamped_size} max_fps={clamped_fps} video_bit_rate={clamped_bitrate} \
-             send_device_meta=true send_codec_meta=true send_frame_meta=true control=true cleanup=true"
+             send_device_meta=true send_frame_meta=true control=true cleanup=true"
         );
 
         let mut server_cmd = StdCommand::new(&adb_path);
@@ -562,11 +611,32 @@ impl AndroidMirrorManager {
             .args(["-s", &serial, "shell", &remote_cmd])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         configure_no_window_std(&mut server_cmd);
-        let child = server_cmd
+        let mut child = server_cmd
             .spawn()
             .map_err(|e| format!("启动设备端 scrcpy-server 失败: {e}"))?;
+
+        // 后台收集最近几行 stderr，防止管道阻塞并在断连时返回清晰错误原因
+        let server_logs: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let logs_clone = Arc::clone(&server_logs);
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(mut guard) = logs_clone.lock() {
+                        if guard.len() >= MAX_SERVER_LOG_LINES {
+                            guard.pop_front();
+                        }
+                        guard.push_back(trimmed.to_string());
+                    }
+                }
+            });
+        }
         let server_child = Arc::new(Mutex::new(Some(child)));
 
         // 连接视频通道与控制通道
@@ -574,7 +644,12 @@ impl AndroidMirrorManager {
             Ok(s) => s,
             Err(err) => {
                 cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
-                return Err(err);
+                let extra = last_server_error_summary(&server_logs);
+                return Err(if extra.is_empty() {
+                    err
+                } else {
+                    format!("{err} ({extra})")
+                });
             }
         };
 
@@ -587,7 +662,7 @@ impl AndroidMirrorManager {
         };
         let _ = control_stream.set_nodelay(true);
 
-        // 读取 64 字节设备名 + 12 字节视频编解码头
+        // 读取 scrcpy v5.x 视频握手头：64B 设备名 + 4B codec_id + 首个 12B SessionMeta 分辨率包
         let mut dev_name_buf = [0u8; 64];
         if let Err(e) = video_stream.read_exact(&mut dev_name_buf).await {
             cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
@@ -601,19 +676,74 @@ impl AndroidMirrorManager {
             .trim()
             .to_string();
 
-        let mut codec_hdr = [0u8; 12];
-        if let Err(e) = video_stream.read_exact(&mut codec_hdr).await {
+        let mut codec_buf = [0u8; 4];
+        if let Err(e) = video_stream.read_exact(&mut codec_buf).await {
             cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
-            return Err(format!("读取 scrcpy 视频编码头失败: {e}"));
+            return Err(format!("读取 scrcpy 视频编码 ID 失败: {e}"));
         }
-        let codec_id = u32::from_be_bytes([codec_hdr[0], codec_hdr[1], codec_hdr[2], codec_hdr[3]]);
-        let width = u32::from_be_bytes([codec_hdr[4], codec_hdr[5], codec_hdr[6], codec_hdr[7]]);
-        let height = u32::from_be_bytes([codec_hdr[8], codec_hdr[9], codec_hdr[10], codec_hdr[11]]);
-        if codec_id != CODEC_ID_H264 || width == 0 || height == 0 {
+        let codec_id = u32::from_be_bytes(codec_buf);
+        if codec_id != CODEC_ID_H264 {
             cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
             return Err(format!(
-                "设备返回了不支持的视频编码头 (codec=0x{codec_id:08x}, {width}x{height})"
+                "设备返回了不支持的视频编码 (codec=0x{codec_id:08x})"
             ));
+        }
+
+        // 读取首个 SessionMeta 包获取精确宽高，同时缓存若提前到达的首帧数据
+        let mut initial_width = 0u32;
+        let mut initial_height = 0u32;
+        let mut initial_frames: Vec<(u64, Vec<u8>)> = Vec::new();
+        let meta_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while initial_width == 0 || initial_height == 0 {
+            let remaining = meta_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+                let extra = last_server_error_summary(&server_logs);
+                return Err(if extra.is_empty() {
+                    "等待设备返回屏幕分辨率超时".into()
+                } else {
+                    format!("等待设备返回屏幕分辨率超时 ({extra})")
+                });
+            }
+            let mut hdr = [0u8; 12];
+            match tokio::time::timeout(remaining, video_stream.read_exact(&mut hdr)).await {
+                Ok(Ok(_)) => {
+                    if let Some((w, h)) = parse_v5_session_meta(&hdr) {
+                        if w > 0 && h > 0 {
+                            initial_width = w;
+                            initial_height = h;
+                            break;
+                        }
+                    } else {
+                        let pts_flags = u64::from_be_bytes([
+                            hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7],
+                        ]);
+                        let packet_size =
+                            u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+                        if packet_size == 0 || packet_size > MAX_VIDEO_PACKET_BYTES {
+                            cleanup_start_failure(&server_child, &adb_path, &serial, forward_port)
+                                .await;
+                            return Err("读取 scrcpy 视频包长度异常".into());
+                        }
+                        let mut payload = vec![0u8; packet_size];
+                        if let Err(e) = video_stream.read_exact(&mut payload).await {
+                            cleanup_start_failure(&server_child, &adb_path, &serial, forward_port)
+                                .await;
+                            return Err(format!("读取 scrcpy 首帧失败: {e}"));
+                        }
+                        initial_frames.push((pts_flags, payload));
+                    }
+                }
+                _ => {
+                    cleanup_start_failure(&server_child, &adb_path, &serial, forward_port).await;
+                    let extra = last_server_error_summary(&server_logs);
+                    return Err(if extra.is_empty() {
+                        "读取 scrcpy 视频分辨率元信息失败".into()
+                    } else {
+                        format!("读取 scrcpy 视频分辨率元信息失败 ({extra})")
+                    });
+                }
+            }
         }
 
         // 启动仅限本机回环访问的二进制 WebSocket 桥接服务
@@ -630,17 +760,51 @@ impl AndroidMirrorManager {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (video_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(96);
+        let cached_meta: Arc<AsyncMutex<Option<Arc<Vec<u8>>>>> = Arc::new(AsyncMutex::new(Some(
+            Arc::new(pack_ws_session_meta(initial_width, initial_height)),
+        )));
         let cached_config: Arc<AsyncMutex<Option<Arc<Vec<u8>>>>> = Arc::new(AsyncMutex::new(None));
         let cached_keyframe: Arc<AsyncMutex<Option<Arc<Vec<u8>>>>> =
             Arc::new(AsyncMutex::new(None));
-        let control_shared = Arc::new(AsyncMutex::new(control_stream));
 
-        // 任务 1：持续读取 scrcpy H.264 视频帧并广播至前端 WebSocket，同时缓存最新 SPS/PPS 与关键帧
+        // 预先把握手中已到达的首帧写入缓存
+        for (pts_flags, payload) in initial_frames {
+            let frame = Arc::new(pack_ws_video_frame(pts_flags, &payload));
+            if (pts_flags & PACKET_FLAG_CONFIG) != 0 {
+                *cached_config.lock().await = Some(frame);
+            } else if (pts_flags & PACKET_FLAG_KEY_FRAME) != 0 {
+                *cached_keyframe.lock().await = Some(frame);
+            }
+        }
+
+        // 拆分控制流读写端：独立排空设备端回传的 DeviceMessage（如剪贴板事件），防止 TCP 缓冲区满阻塞服务
+        let (mut ctrl_reader, ctrl_writer) = control_stream.into_split();
+        let control_shared = Arc::new(AsyncMutex::new(ctrl_writer));
+        {
+            let mut rx_stop = shutdown_rx.clone();
+            tokio::spawn(async move {
+                let mut discard = [0u8; 4096];
+                loop {
+                    let read_res = tokio::select! {
+                        _ = rx_stop.changed() => break,
+                        res = ctrl_reader.read(&mut discard) => res,
+                    };
+                    match read_res {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            });
+        }
+
+        // 任务 1：持续读取 scrcpy v5.x H.264 视频帧与动态 SessionMeta，异常断开时通知全局关闭
         {
             let video_tx_clone = video_tx.clone();
+            let cached_meta_clone = Arc::clone(&cached_meta);
             let cached_cfg = Arc::clone(&cached_config);
             let cached_key = Arc::clone(&cached_keyframe);
             let mut rx_stop = shutdown_rx.clone();
+            let stop_trigger = shutdown_tx.clone();
             tokio::spawn(async move {
                 let mut hdr = [0u8; 12];
                 loop {
@@ -649,7 +813,16 @@ impl AndroidMirrorManager {
                         res = video_stream.read_exact(&mut hdr) => res,
                     };
                     if read_res.is_err() {
+                        let _ = stop_trigger.send(true);
                         break;
+                    }
+                    if let Some((w, h)) = parse_v5_session_meta(&hdr) {
+                        if w > 0 && h > 0 {
+                            let meta_frame = Arc::new(pack_ws_session_meta(w, h));
+                            *cached_meta_clone.lock().await = Some(Arc::clone(&meta_frame));
+                            let _ = video_tx_clone.send(meta_frame);
+                        }
+                        continue;
                     }
                     let pts_flags = u64::from_be_bytes([
                         hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7],
@@ -657,6 +830,7 @@ impl AndroidMirrorManager {
                     let packet_size =
                         u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
                     if packet_size == 0 || packet_size > MAX_VIDEO_PACKET_BYTES {
+                        let _ = stop_trigger.send(true);
                         break;
                     }
                     let mut payload = vec![0u8; packet_size];
@@ -665,6 +839,7 @@ impl AndroidMirrorManager {
                         res = video_stream.read_exact(&mut payload) => res,
                     };
                     if body_res.is_err() {
+                        let _ = stop_trigger.send(true);
                         break;
                     }
                     let frame = Arc::new(pack_ws_video_frame(pts_flags, &payload));
@@ -682,6 +857,7 @@ impl AndroidMirrorManager {
         {
             let mut rx_stop = shutdown_rx.clone();
             let token_expected = ws_token.clone();
+            let logs_for_close = Arc::clone(&server_logs);
             tokio::spawn(async move {
                 loop {
                     let accept_res = tokio::select! {
@@ -714,11 +890,21 @@ impl AndroidMirrorManager {
                     let mut video_rx = video_tx.subscribe();
                     let mut stop_client = rx_stop.clone();
                     let ctrl = Arc::clone(&control_shared);
+                    let meta_clone = Arc::clone(&cached_meta);
                     let cfg_clone = Arc::clone(&cached_config);
                     let key_clone = Arc::clone(&cached_keyframe);
+                    let close_logs = Arc::clone(&logs_for_close);
 
                     tokio::spawn(async move {
-                        // 首连补发已缓存的 SPS/PPS 与最新关键帧，避免前端连接晚于首帧导致黑屏
+                        // 首连补发最新分辨率元信息 + 已缓存 SPS/PPS 与关键帧，避免无谓重启编码器
+                        if let Some(meta) = meta_clone.lock().await.clone()
+                            && ws_sink
+                                .send(Message::Binary((*meta).clone().into()))
+                                .await
+                                .is_err()
+                        {
+                            return;
+                        }
                         if let Some(cfg) = cfg_clone.lock().await.clone()
                             && ws_sink
                                 .send(Message::Binary((*cfg).clone().into()))
@@ -735,15 +921,15 @@ impl AndroidMirrorManager {
                         {
                             return;
                         }
-                        // 请求设备端立刻补发一帧关键帧以秒开画面
-                        {
-                            let mut guard = ctrl.lock().await;
-                            let _ = guard.write_all(&[17u8]).await;
-                        }
 
                         loop {
                             tokio::select! {
                                 _ = stop_client.changed() => {
+                                    let reason = last_server_error_summary(&close_logs);
+                                    let _ = ws_sink.send(Message::Close(Some(CloseFrame {
+                                        code: CloseCode::Normal,
+                                        reason: reason.into(),
+                                    }))).await;
                                     let _ = ws_sink.close().await;
                                     break;
                                 }
@@ -755,7 +941,6 @@ impl AndroidMirrorManager {
                                             }
                                         }
                                         Err(broadcast::error::RecvError::Lagged(_)) => {
-                                            // 丢帧落后时请求设备重发关键帧，保证极低延迟
                                             let mut guard = ctrl.lock().await;
                                             let _ = guard.write_all(&[17u8]).await;
                                         }
@@ -793,8 +978,8 @@ impl AndroidMirrorManager {
                 device_name
             },
             ws_url,
-            width,
-            height,
+            width: initial_width,
+            height: initial_height,
         };
         let running = RunningMirror {
             session: session.clone(),
@@ -862,8 +1047,8 @@ emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm6
     }
 
     #[test]
-    fn packs_ws_video_frame_and_verifies_tokens() {
-        let payload = [0x00, 0x00, 0x00, 0x01, 0x67, 0x42];
+    fn packs_v5_video_frame_session_meta_and_verifies_tokens() {
+        let payload = [0x00, 0x00, 0x00, 0x01, 0x67, 0x64];
         let packed =
             pack_ws_video_frame(PACKET_FLAG_CONFIG | PACKET_FLAG_KEY_FRAME | 12345, &payload);
         assert_eq!(packed[0], 0x01);
@@ -871,6 +1056,18 @@ emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm6
         let pts = u64::from_be_bytes(packed[2..10].try_into().unwrap());
         assert_eq!(pts, 12345);
         assert_eq!(&packed[10..], &payload);
+
+        let mut hdr = [0u8; 12];
+        hdr[0..4].copy_from_slice(&0x8000_0000u32.to_be_bytes());
+        hdr[4..8].copy_from_slice(&486u32.to_be_bytes());
+        hdr[8..12].copy_from_slice(&1080u32.to_be_bytes());
+        assert_eq!(parse_v5_session_meta(&hdr), Some((486, 1080)));
+
+        let meta = pack_ws_session_meta(486, 1080);
+        assert_eq!(meta.len(), 9);
+        assert_eq!(meta[0], 0x02);
+        assert_eq!(u32::from_be_bytes(meta[1..5].try_into().unwrap()), 486);
+        assert_eq!(u32::from_be_bytes(meta[5..9].try_into().unwrap()), 1080);
 
         assert!(verify_ws_token("/?token=secret123", "secret123"));
         assert!(!verify_ws_token("/?token=wrong", "secret123"));

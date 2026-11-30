@@ -17,6 +17,7 @@ import {
   encodeSetClipboardPaste,
   encodeTouchEvent,
   mapBrowserKeyToAndroidKeycode,
+  parseWsSessionMeta,
   parseWsVideoFrame,
   SCRCPY_MSG_BACK_OR_SCREEN_ON,
   SCRCPY_MSG_INJECT_KEYCODE,
@@ -82,6 +83,13 @@ describe("H.264 Annex-B 与 AVCC 转换器", () => {
     expect(parsed!.isKeyFrame).toBe(true);
     expect(parsed!.ptsUs).toBe(987654);
     expect(Array.from(parsed!.payload)).toEqual([0xaa, 0xbb, 0xcc, 0xdd]);
+
+    const metaBuf = new ArrayBuffer(9);
+    const mdv = new DataView(metaBuf);
+    mdv.setUint8(0, 0x02);
+    mdv.setUint32(1, 486, false);
+    mdv.setUint32(5, 1080, false);
+    expect(parseWsSessionMeta(metaBuf)).toEqual({ width: 486, height: 1080 });
   });
 });
 

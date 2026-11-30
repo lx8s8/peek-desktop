@@ -147,9 +147,11 @@ export const reviewZh = {
   streamAutoCollapseOff: "不自动折叠",
   streamAutoCollapseOption: ">{{count}} 行折叠",
   streamAutoCollapseHint:
-    "控制台单条 JSON / 正文超过该行数时自动折叠；点击本行可在右侧查看完整原始数据，或点击折叠标签原位展开",
+    "控制台单条 JSON / 正文超过该行数时自动像树一样中间折叠（保留头尾与关键字段）；点击折叠条可选择性展开，或点击本条任意处去右侧树形预览",
   streamCollapsedExpandHint:
-    "点击原位展开（点击本行其他区域可在右侧查看完整原始数据）",
+    "点击展开此节点（或点击其他行在右侧预览完整 JSON 树）",
+  streamFoldExpandInline: "点击展开",
+  streamFoldPreviewRight: "右侧可看完整树",
   streamJumpPair: "跳转到配对的请求 / 响应",
   streamLocateNotFound: "未在当前控制台视图中找到该请求。",
   pinRequest: "固定此请求",
@@ -287,6 +289,7 @@ export const reviewZh = {
   networkClear: "清屏",
   networkClearHint:
     "隐藏当前已有请求，历史数据仍保留在内存中可随时切回查看（快捷键 ⌘/Ctrl+L）",
+  networkJumpNewRequests: "最新 (+{{count}} 条)",
   networkShowHistory: "查看历史 ({{count}})",
   networkHideHistory: "回到清屏视图",
   networkClearDismiss: "取消清屏分界",
@@ -477,8 +480,9 @@ export const reviewZh = {
   androidMirrorNoAdbDesc:
     "请先安装 Android Studio / Android SDK Platform-Tools，或通过 Homebrew 执行 brew install android-platform-tools，然后点击「刷新设备」。",
   androidMirrorFirstDownloadHint:
-    "首次启动将自动从 Genymobile 官方 Release 下载 scrcpy-server-v3.2（约 70 KB，严格校验 SHA-256）并缓存在本地。",
-  androidMirrorServerCachedHint: "已就绪：本地已缓存并验签 scrcpy-server-v3.2",
+    "首次启动将自动从 Genymobile 官方 Release 下载 scrcpy-server-v5.0.1（严格校验 SHA-256，兼容 Android 16/17）并缓存在本地。",
+  androidMirrorServerCachedHint:
+    "已就绪：本地已缓存并验签 scrcpy-server-v5.0.1",
   androidMirrorRefresh: "刷新设备",
   androidMirrorEmpty: "未检测到在线 Android 模拟器或真机",
   androidMirrorEmptyHint:
@@ -666,7 +670,9 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   streamAutoCollapseHint:
     "Automatically folds console JSON/body blocks exceeding this line count; click the block to inspect full raw data on the right, or click the fold badge to expand inline",
   streamCollapsedExpandHint:
-    "Click to expand inline (or click the block to inspect full raw data on the right)",
+    "Click to expand this node inline (or click other lines to inspect full tree on the right)",
+  streamFoldExpandInline: "Click to expand",
+  streamFoldPreviewRight: "Full tree on right",
   streamJumpPair: "Jump to paired request / response",
   streamLocateNotFound: "Request not found in the current console view.",
   pinRequest: "Pin request",
@@ -806,6 +812,7 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   networkClear: "Clear",
   networkClearHint:
     "Hide current requests while keeping history retained to toggle back anytime (⌘/Ctrl+L)",
+  networkJumpNewRequests: "Latest (+{{count}})",
   networkShowHistory: "Show history ({{count}})",
   networkHideHistory: "Back to cleared",
   networkClearDismiss: "Reset clear mark",
@@ -1005,8 +1012,8 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   androidMirrorNoAdbDesc:
     "Install Android SDK Platform-Tools (or run brew install android-platform-tools on macOS), then click Refresh.",
   androidMirrorFirstDownloadHint:
-    "First launch downloads verified scrcpy-server-v3.2 (~70 KB, SHA-256 checked) from Genymobile Releases and caches it locally.",
-  androidMirrorServerCachedHint: "Ready: verified scrcpy-server-v3.2 cached",
+    "First launch downloads verified scrcpy-server-v5.0.1 (SHA-256 checked, supports Android 16/17) from Genymobile Releases and caches it locally.",
+  androidMirrorServerCachedHint: "Ready: verified scrcpy-server-v5.0.1 cached",
   androidMirrorRefresh: "Refresh devices",
   androidMirrorEmpty: "No Android emulators or devices detected",
   androidMirrorEmptyHint:

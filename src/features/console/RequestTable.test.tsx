@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { RequestTable, type RequestTableMeta } from "./RequestTable";
+import { commands } from "../../lib/commands/dispatcher";
 import { api } from "../../lib/ipc/client";
 import type { QueryPage } from "../../lib/ipc/types";
 import type { EntryRow } from "../../lib/ipc/types";
@@ -525,4 +526,67 @@ it("renders compact short host badges only for multi-host unfiltered views and t
   await waitFor(() => expect(screen.queryByText("api")).toBeNull());
   expect(screen.queryByText("web")).toBeNull();
   localStorage.clear();
+});
+
+it("follows latest requests, pauses on upward wheel, counts new arrivals, and jumps back to latest", async () => {
+  let total = 20;
+  vi.mocked(api.query)
+    .mockReset()
+    .mockImplementation(async (_id, _search, _filter, offset, revision) => ({
+      total,
+      offset,
+      revision,
+      rows: [],
+    }));
+
+  function FollowHarness() {
+    const [following, setFollowing] = useState(true);
+    const [ver, setVer] = useState(1);
+    return (
+      <>
+        <button type="button" onClick={() => setVer((v) => v + 1)}>
+          bump
+        </button>
+        <span data-testid="follow-state">{following ? "on" : "off"}</span>
+        <RequestTable
+          sessionId="live-follow"
+          live
+          version={ver}
+          search=""
+          filter="all"
+          following={following}
+          onFollowingChange={setFollowing}
+          onCount={vi.fn()}
+          onError={vi.fn()}
+          onSelect={vi.fn()}
+        />
+      </>
+    );
+  }
+
+  render(<FollowHarness />);
+  await waitFor(() => expect(api.query).toHaveBeenCalled());
+  expect(screen.getByTestId("follow-state").textContent).toBe("on");
+  expect(screen.queryByRole("button", { name: /回到最新|最新/ })).toBeNull();
+
+  // 向上滚轮查看历史自动暂停追踪最新，并显示悬浮回到最新按钮
+  const scroller = document.querySelector(".table-scroll")!;
+  fireEvent.wheel(scroller, { deltaY: -120 });
+  expect(screen.getByTestId("follow-state").textContent).toBe("off");
+  expect(screen.getByRole("button", { name: "回到最新" })).toBeTruthy();
+
+  // 暂停期间新到达 5 条请求，悬浮按钮提示「最新 (+5 条)」
+  total = 25;
+  fireEvent.click(screen.getByRole("button", { name: "bump" }));
+  const jumpBtn = await screen.findByRole("button", { name: "最新 (+5 条)" });
+
+  // 点击悬浮按钮立即恢复追踪最新
+  fireEvent.click(jumpBtn);
+  expect(screen.getByTestId("follow-state").textContent).toBe("on");
+
+  // 通过全局 view.follow 命令也能暂停/恢复
+  act(() => {
+    commands.dispatch("view.follow");
+  });
+  expect(screen.getByTestId("follow-state").textContent).toBe("off");
 });

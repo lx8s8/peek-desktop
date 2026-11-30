@@ -557,7 +557,7 @@ export function ConsoleStream({
   const toggleBlockCollapse = useCallback(
     (blockId: string, currentlyCollapsed: boolean) => {
       if (currentlyCollapsed) {
-        // 无论由全局紧凑还是长 JSON 自动折叠引起，点击展开时只展开当前单块
+        // 展开被整块紧凑收起的日志块
         onViewChange({
           collapsedBlocks: collapsedBlocks.filter((id) => id !== blockId),
           expandedBlocks: expandedBlocks.includes(blockId)
@@ -574,6 +574,24 @@ export function ConsoleStream({
       }
     },
     [collapsedBlocks, expandedBlocks, onViewChange],
+  );
+
+  /** 选择性展开或重新折回长 JSON 内部的单个树状折叠节点。 */
+  const toggleFoldNode = useCallback(
+    (foldId: string, expand: boolean) => {
+      if (expand) {
+        onViewChange({
+          expandedBlocks: expandedBlocks.includes(foldId)
+            ? expandedBlocks
+            : [...expandedBlocks, foldId],
+        });
+      } else {
+        onViewChange({
+          expandedBlocks: expandedBlocks.filter((id) => id !== foldId),
+        });
+      }
+    },
+    [expandedBlocks, onViewChange],
   );
 
   const handleClearScreen = useCallback(() => {
@@ -988,20 +1006,41 @@ export function ConsoleStream({
                 const isSelected = selected?.blockId === line.blockId;
                 const isHovered = hoveredBlockId === line.blockId;
                 const isHeader = line.role === "header";
-                const canCollapse =
+                const isFoldRow = line.role === "fold" && !!line.foldId;
+                const canCollapseBlock =
                   isHeader && (line.collapsed || line.blockLineCount > 3);
+                const canFoldNodeRow =
+                  !isHeader && !!line.canFoldNode && !!line.foldId;
                 const showActions = isHeader && (isHovered || isSelected);
                 const isRemoteClickable =
                   line.role === "remote" && !!line.remoteBody;
                 const isMatchRow = activeMatchLine === item.index;
                 const isFlashRow = flashLine === item.index;
+                const selectionPayload: StreamSelection = {
+                  blockId: line.blockId,
+                  kind: line.kind,
+                  sessionId: line.sessionId,
+                  entryId: line.entryId,
+                  runId: line.runId,
+                  eventId: line.eventId,
+                };
+                // 树状中间折叠行保留原始缩进前缀（如 "│     "），将摘要符号交给可点击胶囊呈现
+                const foldPrefixMatch = isFoldRow
+                  ? line.text.match(/^(\s*│\s*)(.*)$/)
+                  : null;
+                const foldIndentPrefix = foldPrefixMatch
+                  ? foldPrefixMatch[1]
+                  : "│   ";
+                const foldSymbol = foldPrefixMatch
+                  ? foldPrefixMatch[2].trim()
+                  : "…";
 
                 return (
                   <div
                     key={item.index}
                     data-block-id={line.blockId}
                     data-role={line.role}
-                    className={`stream-line stream-kind-${line.kind} stream-level-${line.level} stream-role-${line.role}${isSelected ? " is-selected" : ""}${isHovered ? " is-hovered" : ""}${isRemoteClickable ? " is-remote-action" : ""}${isMatchRow ? " is-active-match" : ""}${isFlashRow ? " is-flash" : ""}`}
+                    className={`stream-line stream-kind-${line.kind} stream-level-${line.level} stream-role-${line.role}${isSelected ? " is-selected" : ""}${isHovered ? " is-hovered" : ""}${isRemoteClickable ? " is-remote-action" : ""}${isFoldRow ? " is-fold-action" : ""}${isMatchRow ? " is-active-match" : ""}${isFlashRow ? " is-flash" : ""}`}
                     style={{
                       height: STREAM_LINE_HEIGHT,
                       transform: `translateY(${item.start}px)`,
@@ -1013,21 +1052,19 @@ export function ConsoleStream({
                       )
                     }
                     onClick={() => {
+                      if (isFoldRow && line.foldId) {
+                        toggleFoldNode(line.foldId, true);
+                        onSelect(selectionPayload);
+                        return;
+                      }
                       if (isRemoteClickable && line.remoteBody) {
                         loadRemoteBodyNow(line.remoteBody);
                       }
-                      onSelect({
-                        blockId: line.blockId,
-                        kind: line.kind,
-                        sessionId: line.sessionId,
-                        entryId: line.entryId,
-                        runId: line.runId,
-                        eventId: line.eventId,
-                      });
+                      onSelect(selectionPayload);
                     }}
                   >
                     <span className="stream-gutter" aria-hidden="true">
-                      {canCollapse ? (
+                      {canCollapseBlock ? (
                         <button
                           type="button"
                           className="stream-fold-btn"
@@ -1045,39 +1082,92 @@ export function ConsoleStream({
                             <ChevronDown size={11} />
                           )}
                         </button>
+                      ) : isFoldRow && line.foldId ? (
+                        <button
+                          type="button"
+                          className="stream-fold-btn is-tree-node"
+                          aria-label={t("expandNode")}
+                          title={t("streamCollapsedExpandHint")}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleFoldNode(line.foldId!, true);
+                            onSelect(selectionPayload);
+                          }}
+                        >
+                          <ChevronRight size={11} />
+                        </button>
+                      ) : canFoldNodeRow && line.foldId ? (
+                        <button
+                          type="button"
+                          className="stream-fold-btn is-tree-node"
+                          aria-label={t("collapseNode")}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleFoldNode(line.foldId!, false);
+                          }}
+                        >
+                          <ChevronDown size={11} />
+                        </button>
                       ) : (
                         item.index + 1
                       )}
                     </span>
                     <span className="stream-text">
-                      {renderStreamLineText(
-                        line.text,
-                        line.role === "body",
-                        activeNeedle,
-                      )}
-                      {isHeader &&
-                        line.collapsed &&
-                        (line.hiddenLines ?? 0) > 0 && (
+                      {isFoldRow && line.foldId ? (
+                        <>
+                          <span className="stream-fold-indent">
+                            {foldIndentPrefix}
+                          </span>
                           <button
                             type="button"
-                            className="stream-collapsed-pill"
+                            className="stream-tree-fold-btn"
                             title={t("streamCollapsedExpandHint")}
                             onClick={(event) => {
                               event.stopPropagation();
-                              toggleBlockCollapse(line.blockId, true);
-                              onSelect({
-                                blockId: line.blockId,
-                                kind: line.kind,
-                                sessionId: line.sessionId,
-                                entryId: line.entryId,
-                                runId: line.runId,
-                                eventId: line.eventId,
-                              });
+                              toggleFoldNode(line.foldId!, true);
+                              onSelect(selectionPayload);
                             }}
                           >
-                            +{line.hiddenLines} {t("streamHiddenLines")}
+                            <ChevronRight size={10} aria-hidden="true" />
+                            <span className="stream-tree-fold-symbol">
+                              {foldSymbol}
+                            </span>
+                            <span>
+                              +{line.hiddenLines ?? 0} {t("streamHiddenLines")}
+                            </span>
+                            <span className="stream-tree-fold-cta">
+                              {t("streamFoldExpandInline")}
+                            </span>
                           </button>
-                        )}
+                          <span className="stream-tree-fold-hint">
+                            {t("streamFoldPreviewRight")}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          {renderStreamLineText(
+                            line.text,
+                            line.role === "body",
+                            activeNeedle,
+                          )}
+                          {isHeader &&
+                            line.collapsed &&
+                            (line.hiddenLines ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                className="stream-collapsed-pill"
+                                title={t("streamCollapsedExpandHint")}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  toggleBlockCollapse(line.blockId, true);
+                                  onSelect(selectionPayload);
+                                }}
+                              >
+                                +{line.hiddenLines} {t("streamHiddenLines")}
+                              </button>
+                            )}
+                        </>
+                      )}
                     </span>
                     <span className="stream-row-tools">
                       {isHeader &&
