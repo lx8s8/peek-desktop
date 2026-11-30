@@ -53,6 +53,21 @@ test("updater signing mode preserves only updater credentials and enables update
   }
 });
 
+test("macOS supports optional fixed self-signed identity for persistent TCC permissions", () => {
+  const result = signing("darwin", "unsigned", {
+    PEEK_MACOS_SIGN_IDENTITY: "Peek Desktop Local Signer",
+    APPLE_SIGNING_IDENTITY: "ignored",
+    PATH: "test",
+  });
+  assert.equal(result.selfSigned, true);
+  assert.equal(result.signingIdentity, "Peek Desktop Local Signer");
+  assert.equal(
+    result.config.bundle.macOS.signingIdentity,
+    "Peek Desktop Local Signer",
+  );
+  assert.equal(result.env.APPLE_SIGNING_IDENTITY, undefined);
+});
+
 test("certificate modes and unsupported platforms are rejected", () => {
   for (const mode of ["signed", "development", "preview", "unknown"])
     assert.throws(() => signing("darwin", mode, {}), /unsigned/);

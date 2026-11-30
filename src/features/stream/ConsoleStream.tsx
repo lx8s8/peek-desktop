@@ -42,6 +42,11 @@ import type {
 } from "../../lib/ipc/types";
 import { renderStreamLineText } from "../detail/jsonHighlight";
 import {
+  STREAM_AUTO_COLLAPSE_OPTIONS,
+  readStreamAutoCollapseLines,
+  writeStreamAutoCollapseLines,
+} from "../../lib/preferences";
+import {
   STREAM_CHUNK_SIZE,
   StreamChunkCache,
   planPrefetchChunks,
@@ -64,6 +69,7 @@ export interface StreamViewState {
   savedClearMicros?: number | null;
   compactAll: boolean;
   collapsedBlocks: string[];
+  expandedBlocks?: string[];
 }
 
 export const emptyStreamView: StreamViewState = {
@@ -76,6 +82,7 @@ export const emptyStreamView: StreamViewState = {
   savedClearMicros: null,
   compactAll: false,
   collapsedBlocks: [],
+  expandedBlocks: [],
 };
 
 export interface StreamSelection {
@@ -164,8 +171,12 @@ export function ConsoleStream({
 
   const searchMode = view.searchMode ?? "filter";
   const collapsedBlocks = view.collapsedBlocks ?? [];
+  const expandedBlocks = view.expandedBlocks ?? [];
   const compactAll = !!view.compactAll;
   const minTimestampMicros = view.minTimestampMicros ?? null;
+  const [autoCollapseLines, setAutoCollapseLines] = useState<number>(() =>
+    readStreamAutoCollapseLines(),
+  );
 
   const tzOffsetEastSeconds = useMemo(
     () => -new Date().getTimezoneOffset() * 60,
@@ -188,6 +199,8 @@ export function ConsoleStream({
         minTimestampMicros,
         compactAll,
         collapsedBlocks,
+        expandedBlocks,
+        autoCollapseLines,
       }),
     [
       scope,
@@ -198,6 +211,8 @@ export function ConsoleStream({
       minTimestampMicros,
       compactAll,
       collapsedBlocks,
+      expandedBlocks,
+      autoCollapseLines,
     ],
   );
   const dataVersion = `${version}:${bodyTick}:${retry}`;
@@ -217,6 +232,8 @@ export function ConsoleStream({
         minTimestampMicros: number | null;
         compactAll: boolean;
         collapsedBlocks: string[];
+        expandedBlocks: string[];
+        autoCollapseLines: number;
       };
       return {
         search: overrideSearch ?? parsed.search,
@@ -226,6 +243,9 @@ export function ConsoleStream({
         minTimestampMicros: parsed.minTimestampMicros,
         compactAll: parsed.compactAll,
         collapsedBlocks: parsed.collapsedBlocks,
+        expandedBlocks: parsed.expandedBlocks,
+        autoCollapseLines:
+          parsed.autoCollapseLines > 0 ? parsed.autoCollapseLines : null,
         lineOffset,
         lineLimit,
         tzOffsetEastSeconds,
@@ -535,19 +555,25 @@ export function ConsoleStream({
   }, [scope, makeQuery, t, onError]);
 
   const toggleBlockCollapse = useCallback(
-    (blockId: string) => {
-      if (compactAll) {
-        // 全局紧凑模式下点击单块时，先切回展开模式并保留用户意图
-        onViewChange({ compactAll: false, collapsedBlocks: [] });
-        return;
+    (blockId: string, currentlyCollapsed: boolean) => {
+      if (currentlyCollapsed) {
+        // 无论由全局紧凑还是长 JSON 自动折叠引起，点击展开时只展开当前单块
+        onViewChange({
+          collapsedBlocks: collapsedBlocks.filter((id) => id !== blockId),
+          expandedBlocks: expandedBlocks.includes(blockId)
+            ? expandedBlocks
+            : [...expandedBlocks, blockId],
+        });
+      } else {
+        onViewChange({
+          collapsedBlocks: collapsedBlocks.includes(blockId)
+            ? collapsedBlocks
+            : [...collapsedBlocks, blockId],
+          expandedBlocks: expandedBlocks.filter((id) => id !== blockId),
+        });
       }
-      const exists = collapsedBlocks.includes(blockId);
-      const next = exists
-        ? collapsedBlocks.filter((id) => id !== blockId)
-        : [...collapsedBlocks, blockId];
-      onViewChange({ collapsedBlocks: next });
     },
-    [compactAll, collapsedBlocks, onViewChange],
+    [collapsedBlocks, expandedBlocks, onViewChange],
   );
 
   const handleClearScreen = useCallback(() => {
@@ -727,6 +753,26 @@ export function ConsoleStream({
                 <span>{t("streamAutoBody")}</span>
               </label>
             )}
+            <select
+              className={`stream-collapse-select${autoCollapseLines > 0 ? " is-active" : ""}`}
+              aria-label={t("streamAutoCollapseLabel")}
+              title={t("streamAutoCollapseHint")}
+              value={String(autoCollapseLines)}
+              onChange={(event) => {
+                const next = Number(event.target.value);
+                setAutoCollapseLines(next);
+                writeStreamAutoCollapseLines(next);
+                onViewChange({ expandedBlocks: [] });
+              }}
+            >
+              {STREAM_AUTO_COLLAPSE_OPTIONS.map((count) => (
+                <option key={count} value={String(count)}>
+                  {count === 0
+                    ? t("streamAutoCollapseOff")
+                    : t("streamAutoCollapseOption", { count })}
+                </option>
+              ))}
+            </select>
             <Button
               size="sm"
               variant="ghost"
@@ -735,6 +781,7 @@ export function ConsoleStream({
                 onViewChange({
                   compactAll: !compactAll,
                   collapsedBlocks: [],
+                  expandedBlocks: [],
                 })
               }
               title={t(compactAll ? "streamExpandAll" : "streamCompactAll")}
@@ -989,7 +1036,7 @@ export function ConsoleStream({
                           )}
                           onClick={(event) => {
                             event.stopPropagation();
-                            toggleBlockCollapse(line.blockId);
+                            toggleBlockCollapse(line.blockId, !!line.collapsed);
                           }}
                         >
                           {line.collapsed ? (
@@ -1011,9 +1058,25 @@ export function ConsoleStream({
                       {isHeader &&
                         line.collapsed &&
                         (line.hiddenLines ?? 0) > 0 && (
-                          <span className="stream-collapsed-pill">
+                          <button
+                            type="button"
+                            className="stream-collapsed-pill"
+                            title={t("streamCollapsedExpandHint")}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              toggleBlockCollapse(line.blockId, true);
+                              onSelect({
+                                blockId: line.blockId,
+                                kind: line.kind,
+                                sessionId: line.sessionId,
+                                entryId: line.entryId,
+                                runId: line.runId,
+                                eventId: line.eventId,
+                              });
+                            }}
+                          >
                             +{line.hiddenLines} {t("streamHiddenLines")}
-                          </span>
+                          </button>
                         )}
                     </span>
                     <span className="stream-row-tools">

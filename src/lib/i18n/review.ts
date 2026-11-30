@@ -143,6 +143,13 @@ export const reviewZh = {
   streamClearedHint:
     "只显示清屏之后的新日志，历史数据仍完整保留，随时可点击「显示历史」恢复。",
   streamHiddenLines: "行已折叠",
+  streamAutoCollapseLabel: "长 JSON 折叠",
+  streamAutoCollapseOff: "不自动折叠",
+  streamAutoCollapseOption: ">{{count}} 行折叠",
+  streamAutoCollapseHint:
+    "控制台单条 JSON / 正文超过该行数时自动折叠；点击本行可在右侧查看完整原始数据，或点击折叠标签原位展开",
+  streamCollapsedExpandHint:
+    "点击原位展开（点击本行其他区域可在右侧查看完整原始数据）",
   streamJumpPair: "跳转到配对的请求 / 响应",
   streamLocateNotFound: "未在当前控制台视图中找到该请求。",
   pinRequest: "固定此请求",
@@ -462,6 +469,46 @@ export const reviewZh = {
   toggleSidebarHide: "隐藏会话栏 (⌘/Ctrl+B)",
   toggleSidebarShow: "显示会话栏 (⌘/Ctrl+B)",
   paletteToggleSidebar: "切换左侧会话栏显示 / 隐藏",
+  androidMirrorTab: "Android 内嵌屏幕（单窗口 · 零闪烁）",
+  windowDockExternalTab: "外部窗口 0px 贴合（iOS / 任意窗口）",
+  androidMirrorDesc:
+    "通过 ADB + scrcpy 将 Android 模拟器或真机画面直接嵌入 Peek 主窗口左侧，原生鼠键/中文输入可控，点接口零闪烁、无需辅助功能权限。",
+  androidMirrorNoAdbTitle: "未检测到 Android ADB 工具",
+  androidMirrorNoAdbDesc:
+    "请先安装 Android Studio / Android SDK Platform-Tools，或通过 Homebrew 执行 brew install android-platform-tools，然后点击「刷新设备」。",
+  androidMirrorFirstDownloadHint:
+    "首次启动将自动从 Genymobile 官方 Release 下载 scrcpy-server-v3.2（约 70 KB，严格校验 SHA-256）并缓存在本地。",
+  androidMirrorServerCachedHint: "已就绪：本地已缓存并验签 scrcpy-server-v3.2",
+  androidMirrorRefresh: "刷新设备",
+  androidMirrorEmpty: "未检测到在线 Android 模拟器或真机",
+  androidMirrorEmptyHint:
+    "请先启动 Android 模拟器（或连接开启 USB 调试的真机），然后点击「刷新设备」。",
+  androidMirrorStartAction: "内嵌投屏",
+  androidMirrorStarting: "正在连接设备并初始化画面…",
+  androidMirrorConnectedBadge: "投屏中",
+  androidMirrorPhysicalBadge: "真机",
+  androidMirrorNotReady: "状态：{{state}}（请在设备上确认 USB 调试授权）",
+  androidMirrorStop: "关闭投屏",
+  androidMirrorSwitch: "切换设备 / 窗口",
+  androidMirrorStartedNotice: "已内嵌 Android 屏幕「{{name}}」",
+  androidMirrorStoppedNotice: "已关闭 Android 内嵌屏幕",
+  androidMirrorBack: "返回（右键也可触发）",
+  androidMirrorHome: "主页",
+  androidMirrorRecents: "多任务",
+  androidMirrorRotate: "旋转屏幕",
+  androidMirrorScreenshot: "截图并复制 PNG",
+  androidMirrorScreenshotCopied: "已将当前设备画面复制为 PNG 图片",
+  androidMirrorScreenshotFailed: "截图复制失败：{{error}}",
+  androidMirrorUnsupportedDecoder:
+    "当前系统 WebView 不支持 WebCodecs H.264 硬件解码，请改用右侧「外部窗口 0px 贴合」模式。",
+  androidMirrorConnecting: "正在等待设备首帧画面…",
+  androidMirrorDisconnected: "投屏连接已断开，可点击重连或关闭",
+  androidMirrorReconnect: "重新连接",
+  androidMirrorResizeHint: "拖动右边缘可调整内嵌屏幕宽度（{{width}} px）",
+  androidMirrorActiveHint: "已内嵌 Android：{{title}}（点击切换或管理）",
+  androidMirrorPaletteStop: "关闭当前 Android 内嵌屏幕",
+  androidMirrorInputHint:
+    "支持鼠标点击/拖动/滚轮、右键返回、键盘及中文粘贴输入",
 };
 export const reviewEn: Record<keyof typeof reviewZh, string> = {
   diagnosticsLive: "Diagnostics online",
@@ -613,6 +660,13 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   streamClearedHint:
     "Only events after clearing are shown. Retained history can be restored anytime.",
   streamHiddenLines: "lines hidden",
+  streamAutoCollapseLabel: "Auto-fold long JSON",
+  streamAutoCollapseOff: "No auto-fold",
+  streamAutoCollapseOption: "Fold >{{count}} lines",
+  streamAutoCollapseHint:
+    "Automatically folds console JSON/body blocks exceeding this line count; click the block to inspect full raw data on the right, or click the fold badge to expand inline",
+  streamCollapsedExpandHint:
+    "Click to expand inline (or click the block to inspect full raw data on the right)",
   streamJumpPair: "Jump to paired request / response",
   streamLocateNotFound: "Request not found in the current console view.",
   pinRequest: "Pin request",
@@ -943,4 +997,44 @@ export const reviewEn: Record<keyof typeof reviewZh, string> = {
   toggleSidebarHide: "Hide sessions sidebar (⌘/Ctrl+B)",
   toggleSidebarShow: "Show sessions sidebar (⌘/Ctrl+B)",
   paletteToggleSidebar: "Toggle sessions sidebar visibility",
+  androidMirrorTab: "Android Embedded Screen (Single Window)",
+  windowDockExternalTab: "External Window 0px Snap (iOS / Any)",
+  androidMirrorDesc:
+    "Streams your Android emulator or USB device directly inside Peek via ADB + scrcpy—native mouse, scroll, keyboard & IME paste with zero flicker and no Accessibility permission.",
+  androidMirrorNoAdbTitle: "Android ADB not found",
+  androidMirrorNoAdbDesc:
+    "Install Android SDK Platform-Tools (or run brew install android-platform-tools on macOS), then click Refresh.",
+  androidMirrorFirstDownloadHint:
+    "First launch downloads verified scrcpy-server-v3.2 (~70 KB, SHA-256 checked) from Genymobile Releases and caches it locally.",
+  androidMirrorServerCachedHint: "Ready: verified scrcpy-server-v3.2 cached",
+  androidMirrorRefresh: "Refresh devices",
+  androidMirrorEmpty: "No Android emulators or devices detected",
+  androidMirrorEmptyHint:
+    "Start an Android emulator or connect a device with USB debugging enabled, then click Refresh.",
+  androidMirrorStartAction: "Embed screen",
+  androidMirrorStarting: "Connecting device & initializing stream…",
+  androidMirrorConnectedBadge: "Streaming",
+  androidMirrorPhysicalBadge: "Device",
+  androidMirrorNotReady: "State: {{state}} (authorize USB debugging on device)",
+  androidMirrorStop: "Stop screen",
+  androidMirrorSwitch: "Switch device / window",
+  androidMirrorStartedNotice: 'Embedded Android screen "{{name}}"',
+  androidMirrorStoppedNotice: "Closed embedded Android screen",
+  androidMirrorBack: "Back (or right-click)",
+  androidMirrorHome: "Home",
+  androidMirrorRecents: "Recents",
+  androidMirrorRotate: "Rotate screen",
+  androidMirrorScreenshot: "Copy PNG screenshot",
+  androidMirrorScreenshotCopied: "Copied current screen frame as PNG",
+  androidMirrorScreenshotFailed: "Failed to copy screenshot: {{error}}",
+  androidMirrorUnsupportedDecoder:
+    "This WebView does not support WebCodecs H.264 decoding. Use the External Window 0px Snap tab instead.",
+  androidMirrorConnecting: "Waiting for first video frame…",
+  androidMirrorDisconnected: "Mirror stream disconnected",
+  androidMirrorReconnect: "Reconnect",
+  androidMirrorResizeHint: "Drag right edge to resize screen ({{width}} px)",
+  androidMirrorActiveHint: "Embedded Android: {{title}} (click to manage)",
+  androidMirrorPaletteStop: "Close embedded Android screen",
+  androidMirrorInputHint:
+    "Supports click, drag, wheel, right-click Back, keyboard & paste",
 };

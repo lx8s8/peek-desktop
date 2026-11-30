@@ -2,11 +2,19 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WindowDockPickerDialog } from "./WindowDockPickerDialog";
 import { api } from "../../lib/ipc/client";
-import type { ExternalWindowInfo } from "../../lib/ipc/types";
+import type {
+  AndroidDeviceInfo,
+  ExternalWindowInfo,
+} from "../../lib/ipc/types";
 import {
+  DEFAULT_ANDROID_MIRROR_WIDTH,
   DEFAULT_WINDOW_DOCK_PREFS,
+  MAX_ANDROID_MIRROR_WIDTH,
+  MIN_ANDROID_MIRROR_WIDTH,
+  readAndroidMirrorWidth,
   readSidebarCollapsed,
   readWindowDockPrefs,
+  writeAndroidMirrorWidth,
   writeSidebarCollapsed,
   writeWindowDockPrefs,
 } from "../../lib/preferences";
@@ -16,6 +24,7 @@ vi.mock("../../lib/ipc/client", () => ({
   api: {
     listExternalWindows: vi.fn(),
     requestWindowDockPermission: vi.fn(),
+    listAndroidDevices: vi.fn(),
   },
 }));
 
@@ -43,13 +52,33 @@ const browserWindow: ExternalWindowInfo = {
   isEmulator: false,
 };
 
+const androidEmulator: AndroidDeviceInfo = {
+  serial: "emulator-5554",
+  state: "device",
+  model: "Pixel 9 Pro",
+  product: "sdk_gphone64_arm64",
+  displayName: "Pixel 9 Pro",
+  isEmulator: true,
+  ready: true,
+};
+
+const unauthorizedPhone: AndroidDeviceInfo = {
+  serial: "R5CW123456A",
+  state: "unauthorized",
+  model: "",
+  product: "",
+  displayName: "R5CW123456A",
+  isEmulator: false,
+  ready: false,
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
 });
 
-describe("windowDock & sidebar preferences", () => {
-  it("持久化并校验停靠方向与会话栏折叠偏好", () => {
+describe("windowDock, mirror & sidebar preferences", () => {
+  it("持久化并校验停靠方向、内嵌投屏宽度与会话栏折叠偏好", () => {
     expect(readWindowDockPrefs()).toEqual(DEFAULT_WINDOW_DOCK_PREFS);
     expect(DEFAULT_WINDOW_DOCK_PREFS).toEqual({
       mode: "sideLeft",
@@ -68,11 +97,59 @@ describe("windowDock & sidebar preferences", () => {
     expect(readSidebarCollapsed()).toBe(false);
     writeSidebarCollapsed(true);
     expect(readSidebarCollapsed()).toBe(true);
+
+    expect(readAndroidMirrorWidth()).toBe(DEFAULT_ANDROID_MIRROR_WIDTH);
+    writeAndroidMirrorWidth(420);
+    expect(readAndroidMirrorWidth()).toBe(420);
+    writeAndroidMirrorWidth(100);
+    expect(readAndroidMirrorWidth()).toBe(MIN_ANDROID_MIRROR_WIDTH);
+    writeAndroidMirrorWidth(999);
+    expect(readAndroidMirrorWidth()).toBe(MAX_ANDROID_MIRROR_WIDTH);
   });
 });
 
 describe("WindowDockPickerDialog", () => {
-  it("展示可选窗口列表、支持搜索过滤、防误关蒙层、方向切换与选中回调", async () => {
+  it("默认进入 Android 内嵌屏幕标签，展示在线与未授权设备并支持启动回调及切换至外部窗口", async () => {
+    vi.mocked(api.listAndroidDevices).mockResolvedValue({
+      adbAvailable: true,
+      adbPath: "/opt/homebrew/bin/adb",
+      serverReady: true,
+      devices: [androidEmulator, unauthorizedPhone],
+    });
+    vi.mocked(api.listExternalWindows).mockResolvedValue({
+      supported: true,
+      platform: "macos",
+      permissionGranted: true,
+      windows: [emulatorWindow],
+    });
+    const onStartAndroidMirror = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    render(
+      <WindowDockPickerDialog
+        mode="sideLeft"
+        attachedWindowId={null}
+        onModeChange={vi.fn()}
+        onSelectWindow={vi.fn()}
+        onDetach={vi.fn()}
+        onStartAndroidMirror={onStartAndroidMirror}
+        onClose={onClose}
+      />,
+    );
+
+    expect(await screen.findByText("Pixel 9 Pro")).toBeTruthy();
+    const unauthBtn = screen.getByText("R5CW123456A").closest("button");
+    expect(unauthBtn?.disabled).toBe(true);
+
+    // 点击在线模拟器触发内嵌投屏并关闭弹窗
+    fireEvent.click(screen.getByText("Pixel 9 Pro"));
+    await waitFor(() =>
+      expect(onStartAndroidMirror).toHaveBeenCalledWith(androidEmulator),
+    );
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("在外部窗口贴合标签展示窗口列表、支持搜索过滤、防误关蒙层、方向切换与选中回调", async () => {
     vi.mocked(api.listExternalWindows).mockResolvedValue({
       supported: true,
       platform: "macos",
@@ -87,6 +164,7 @@ describe("WindowDockPickerDialog", () => {
     render(
       <WindowDockPickerDialog
         mode="sideLeft"
+        initialTab="external"
         attachedWindowId={null}
         onModeChange={onModeChange}
         onSelectWindow={onSelectWindow}
@@ -143,6 +221,7 @@ describe("WindowDockPickerDialog", () => {
     render(
       <WindowDockPickerDialog
         mode="sideLeft"
+        initialTab="external"
         attachedWindowId={null}
         onModeChange={vi.fn()}
         onSelectWindow={vi.fn()}

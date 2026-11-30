@@ -54,6 +54,7 @@ pub struct AppState {
     timeline_cache: Arc<Mutex<crate::query::TimelineCache>>,
     plugins: Arc<Mutex<crate::plugins::PluginManager>>,
     window_dock: Arc<crate::window_dock::WindowDockManager>,
+    android_mirror: Arc<crate::mirror::AndroidMirrorManager>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1132,6 +1133,7 @@ pub fn save_before_exit(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
     let state = app.state::<AppState>();
     state.window_dock.cleanup_on_exit(app);
+    state.android_mirror.cleanup_on_exit();
     if state.shutdown.swap(true, Ordering::SeqCst) {
         return false;
     }
@@ -1584,4 +1586,39 @@ pub fn window_dock_status(
     state: State<'_, AppState>,
 ) -> crate::window_dock::WindowDockStatus {
     state.window_dock.status(&app)
+}
+
+#[tauri::command]
+pub fn list_android_devices(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> crate::mirror::AndroidMirrorEnvironment {
+    state.android_mirror.list_devices(&app)
+}
+
+#[tauri::command]
+pub async fn start_android_mirror(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    max_size: Option<u32>,
+    max_fps: Option<u32>,
+    bit_rate: Option<u32>,
+) -> Result<crate::mirror::AndroidMirrorSession> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.start(
+        &app,
+        serial,
+        max_size.unwrap_or(1080),
+        max_fps.unwrap_or(60),
+        bit_rate.unwrap_or(4_000_000),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn stop_android_mirror(state: State<'_, AppState>) -> Result<()> {
+    let mgr = Arc::clone(&state.android_mirror);
+    mgr.stop().await;
+    Ok(())
 }

@@ -210,3 +210,68 @@ it("renders full stream lines, copies a block without flutter prefix, and auto-l
   );
   expect(onError).not.toHaveBeenCalled();
 });
+
+it("persists auto-collapse line threshold and expands an auto-collapsed block inline while selecting it", async () => {
+  localStorage.clear();
+  const lines: StreamLine[] = [
+    makeLine(0, { role: "top", text: "┌──────────", collapsed: true }),
+    makeLine(1, {
+      role: "header",
+      text: "│ [http-response] | 09:30:11 120ms | [GET] https://api.example.test/list",
+      collapsed: true,
+      hiddenLines: 64,
+    }),
+    makeLine(2, { role: "bottom", text: "└──────────", collapsed: true }),
+  ];
+  vi.mocked(api.stream).mockImplementation(async (_scope, query) => ({
+    totalLines: lines.length,
+    totalBlocks: 1,
+    lineOffset: query.lineOffset,
+    revision: query.revision,
+    lines: query.lineOffset === 0 ? lines : [],
+  }));
+
+  const onSelect = vi.fn();
+  const onViewChange = vi.fn();
+  render(
+    <ConsoleStream
+      scope={{ kind: "network", id: "live-1" }}
+      version="1:0"
+      range={{}}
+      view={{ ...emptyStreamView, following: false }}
+      selected={null}
+      onViewChange={onViewChange}
+      onSelect={onSelect}
+      onError={vi.fn()}
+    />,
+  );
+
+  // 默认自动折叠阈值 24 行传给后端查询
+  await waitFor(() =>
+    expect(api.stream).toHaveBeenCalledWith(
+      { kind: "network", id: "live-1" },
+      expect.objectContaining({ autoCollapseLines: 24 }),
+    ),
+  );
+
+  // 切换阈值下拉并验证持久化
+  const select = screen.getByLabelText("长 JSON 折叠") as HTMLSelectElement;
+  expect(select.value).toBe("24");
+  fireEvent.change(select, { target: { value: "12" } });
+  await waitFor(() =>
+    expect(api.stream).toHaveBeenLastCalledWith(
+      { kind: "network", id: "live-1" },
+      expect.objectContaining({ autoCollapseLines: 12 }),
+    ),
+  );
+
+  // 点击折叠胶囊按钮可原位展开单块并同步选中以便右侧看原始数据
+  fireEvent.click(screen.getByRole("button", { name: /\+64 行已折叠/ }));
+  expect(onViewChange).toHaveBeenCalledWith(
+    expect.objectContaining({ expandedBlocks: ["res:live-1:req-1"] }),
+  );
+  expect(onSelect).toHaveBeenCalledWith(
+    expect.objectContaining({ blockId: "res:live-1:req-1" }),
+  );
+  localStorage.clear();
+});

@@ -4,6 +4,7 @@ pub mod body;
 mod commands;
 pub mod export;
 pub mod file_open;
+pub mod mirror;
 pub mod plugins;
 pub mod protocol;
 pub mod query;
@@ -127,6 +128,9 @@ pub fn run() {
             commands::sync_external_window,
             commands::detach_external_window,
             commands::window_dock_status,
+            commands::list_android_devices,
+            commands::start_android_mirror,
+            commands::stop_android_mirror,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Peek Desktop")

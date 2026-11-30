@@ -16,11 +16,13 @@ import { verifyUpdaterSignature } from "./updater-signature.mjs";
 const mode = process.argv[2] ?? "unsigned";
 const options = process.argv.slice(3);
 let target;
+let macosSignIdentity;
 let debug = false;
 let checkOnly = false;
 let updater = false;
 for (let i = 0; i < options.length; i++) {
   if (options[i] === "--target") target = options[++i];
+  else if (options[i] === "--sign") macosSignIdentity = options[++i];
   else if (options[i] === "--debug") debug = true;
   else if (options[i] === "--check") checkOnly = true;
   else if (options[i] === "--updater") updater = true;
@@ -36,9 +38,15 @@ if (target !== undefined && !allowed.includes(target))
 const { version, identifier, updaterPubkey } = versions();
 if (updater && !updaterPubkey)
   throw Error("src-tauri/tauri.conf.json 缺少有效的 plugins.updater.pubkey");
-const { env, config } = signing(process.platform, mode, process.env, {
-  updater,
-});
+const { env, config, selfSigned, signingIdentity } = signing(
+  process.platform,
+  mode,
+  process.env,
+  {
+    updater,
+    macosSignIdentity,
+  },
+);
 const platform = process.platform === "darwin" ? "macos" : "windows";
 const architecture = target?.startsWith("universal")
   ? "universal"
@@ -116,8 +124,13 @@ if (platform === "macos") {
   const signature =
     spawnSync("codesign", ["-d", "--verbose=4", app], { encoding: "utf8" })
       .stderr ?? "";
-  if (mode === "unsigned" && !signature.includes("Signature=adhoc"))
+  if (selfSigned) {
+    if (!signature.includes(`Authority=${signingIdentity}`))
+      throw Error(`自签名证书名称不符，预期包含 Authority=${signingIdentity}`);
+    console.log(`已使用固定自签名证书完成签名：${signingIdentity}`);
+  } else if (mode === "unsigned" && !signature.includes("Signature=adhoc")) {
     throw Error("无证书包签名模式不符");
+  }
 }
 
 const packageDirectory = join(bundle, platform === "macos" ? "dmg" : "nsis");

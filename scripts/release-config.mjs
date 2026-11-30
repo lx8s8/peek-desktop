@@ -42,11 +42,12 @@ export function versions(root = process.cwd()) {
 }
 
 // 默认清除所有代码签名与更新签名环境变量；仅在显式开启 updater 时透传更新签名密钥。
+// macOS 支持通过 --sign 或 PEEK_MACOS_SIGN_IDENTITY 指定免费固定自签名证书，以保留跨版本辅助功能授权。
 export function signing(
   platform,
   mode,
   source = process.env,
-  { updater = false } = {},
+  { updater = false, macosSignIdentity } = {},
 ) {
   if (mode !== "unsigned") throw Error("当前打包模式固定为 unsigned");
   if (!["darwin", "win32"].includes(platform))
@@ -67,13 +68,22 @@ export function signing(
     throw Error("启用应用内更新产物时必须提供 TAURI_SIGNING_PRIVATE_KEY");
   }
 
+  const resolvedMacIdentity =
+    platform === "darwin"
+      ? (macosSignIdentity ?? source.PEEK_MACOS_SIGN_IDENTITY ?? "").trim() ||
+        "-"
+      : "-";
+  const selfSigned = platform === "darwin" && resolvedMacIdentity !== "-";
+
   const platformBundle =
     platform === "darwin"
-      ? { macOS: { signingIdentity: "-" } }
+      ? { macOS: { signingIdentity: resolvedMacIdentity } }
       : { windows: { certificateThumbprint: null, signCommand: null } };
 
   return {
     env,
+    selfSigned,
+    signingIdentity: resolvedMacIdentity,
     config: {
       bundle: {
         ...platformBundle,

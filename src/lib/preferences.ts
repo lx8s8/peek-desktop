@@ -460,3 +460,56 @@ export function readWindowDockPrefs(): WindowDockPrefs {
 export function writeWindowDockPrefs(prefs: WindowDockPrefs) {
   writePreference(WINDOW_DOCK_PREFS_KEY, JSON.stringify(prefs));
 }
+
+/** 控制台长正文/JSON 自动折叠默认阈值（行数，超过即折叠为紧凑摘要，0 表示关闭）。 */
+export const DEFAULT_STREAM_AUTO_COLLAPSE_LINES = 24;
+export const STREAM_AUTO_COLLAPSE_OPTIONS = [0, 12, 24, 40, 80] as const;
+
+const STREAM_AUTO_COLLAPSE_KEY = "streamAutoCollapseLines";
+
+/** 读取控制台长 JSON/正文自动折叠行数阈值（0 表示不自动折叠）。 */
+export function readStreamAutoCollapseLines(): number {
+  const raw = readPreference(STREAM_AUTO_COLLAPSE_KEY, "");
+  if (!raw) return DEFAULT_STREAM_AUTO_COLLAPSE_LINES;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000) {
+    return DEFAULT_STREAM_AUTO_COLLAPSE_LINES;
+  }
+  return Math.round(parsed);
+}
+
+/** 持久化保存控制台长 JSON/正文自动折叠行数阈值。 */
+export function writeStreamAutoCollapseLines(lines: number) {
+  const safe =
+    Number.isFinite(lines) && lines >= 0 && lines <= 1000
+      ? Math.round(lines)
+      : DEFAULT_STREAM_AUTO_COLLAPSE_LINES;
+  writePreference(STREAM_AUTO_COLLAPSE_KEY, String(safe));
+}
+
+export const DEFAULT_ANDROID_MIRROR_WIDTH = 340;
+export const MIN_ANDROID_MIRROR_WIDTH = 260;
+export const MAX_ANDROID_MIRROR_WIDTH = 580;
+
+const ANDROID_MIRROR_WIDTH_KEY = "androidMirrorWidth";
+
+/** 读取持久化保存的 Android 内嵌屏幕面板宽度（像素）。 */
+export function readAndroidMirrorWidth(): number {
+  const raw = readPreference(ANDROID_MIRROR_WIDTH_KEY, "");
+  if (!raw) return DEFAULT_ANDROID_MIRROR_WIDTH;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_ANDROID_MIRROR_WIDTH;
+  return Math.max(
+    MIN_ANDROID_MIRROR_WIDTH,
+    Math.min(MAX_ANDROID_MIRROR_WIDTH, Math.round(parsed)),
+  );
+}
+
+/** 持久化保存 Android 内嵌屏幕面板宽度（像素）。 */
+export function writeAndroidMirrorWidth(width: number) {
+  const clamped = Math.max(
+    MIN_ANDROID_MIRROR_WIDTH,
+    Math.min(MAX_ANDROID_MIRROR_WIDTH, Math.round(width)),
+  );
+  writePreference(ANDROID_MIRROR_WIDTH_KEY, String(clamped));
+}

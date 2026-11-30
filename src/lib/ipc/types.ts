@@ -145,6 +145,32 @@ export interface WindowDockStatus {
   message: string | null;
 }
 
+export interface AndroidDeviceInfo {
+  serial: string;
+  state: string;
+  model: string;
+  product: string;
+  displayName: string;
+  isEmulator: boolean;
+  ready: boolean;
+}
+
+export interface AndroidMirrorEnvironment {
+  adbAvailable: boolean;
+  adbPath: string | null;
+  serverReady: boolean;
+  devices: AndroidDeviceInfo[];
+}
+
+export interface AndroidMirrorSession {
+  sessionId: string;
+  serial: string;
+  deviceName: string;
+  wsUrl: string;
+  width: number;
+  height: number;
+}
+
 export type RequestSortField = "time" | "duration" | "size";
 export type SortDirection = "asc" | "desc";
 
@@ -278,6 +304,8 @@ export interface StreamQuery {
   range: TimeRange;
   minTimestampMicros?: number | null;
   collapsedBlocks?: string[];
+  expandedBlocks?: string[];
+  autoCollapseLines?: number | null;
   compactAll?: boolean;
   lineOffset: number;
   lineLimit: number;

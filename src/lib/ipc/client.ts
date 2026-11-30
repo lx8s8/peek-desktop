@@ -45,6 +45,8 @@ import type {
   WindowDockListResponse,
   WindowDockMode,
   WindowDockStatus,
+  AndroidMirrorEnvironment,
+  AndroidMirrorSession,
 } from "./types";
 
 export const desktop = isTauri();
@@ -352,4 +354,24 @@ export const api = {
           lost: false,
           message: null,
         }),
+  listAndroidDevices: () =>
+    desktop
+      ? invoke<AndroidMirrorEnvironment>("list_android_devices")
+      : Promise.resolve({
+          adbAvailable: false,
+          adbPath: null,
+          serverReady: false,
+          devices: [],
+        }),
+  startAndroidMirror: (
+    serial: string,
+    options?: { maxSize?: number; maxFps?: number; bitRate?: number },
+  ) =>
+    invoke<AndroidMirrorSession>("start_android_mirror", {
+      serial,
+      maxSize: options?.maxSize ?? null,
+      maxFps: options?.maxFps ?? null,
+      bitRate: options?.bitRate ?? null,
+    }),
+  stopAndroidMirror: () => invoke<void>("stop_android_mirror"),
 };

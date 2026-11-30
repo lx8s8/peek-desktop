@@ -110,6 +110,8 @@ import {
 } from "./lib/selection";
 import { api, desktop } from "./lib/ipc/client";
 import type {
+  AndroidDeviceInfo,
+  AndroidMirrorSession,
   BizErrorRule,
   EntryRow,
   ExternalWindowInfo,
@@ -129,6 +131,7 @@ import type {
 } from "./lib/ipc/types";
 import {
   formatBytes,
+  readAndroidMirrorWidth,
   readBizErrorRule,
   readDeviceAliases,
   readFilterPresets,
@@ -138,6 +141,7 @@ import {
   readSidebarCollapsed,
   readWindowDockPrefs,
   resolveDeviceDisplay,
+  writeAndroidMirrorWidth,
   writeBizErrorRule,
   writeDeviceAlias,
   writeFilterPresets,
@@ -191,6 +195,11 @@ const LazyCommandPalette = lazy(() =>
 const LazyWindowDockPickerDialog = lazy(() =>
   import("./features/dock/WindowDockPickerDialog").then((m) => ({
     default: m.WindowDockPickerDialog,
+  })),
+);
+const LazyAndroidMirrorPanel = lazy(() =>
+  import("./features/mirror/AndroidMirrorPanel").then((m) => ({
+    default: m.AndroidMirrorPanel,
   })),
 );
 
@@ -354,6 +363,11 @@ export default function App() {
     readWindowDockPrefs(),
   );
   const [dockStatus, setDockStatus] = useState<WindowDockStatus | null>(null);
+  const [mirrorSession, setMirrorSession] =
+    useState<AndroidMirrorSession | null>(null);
+  const [mirrorWidth, setMirrorWidth] = useState<number>(() =>
+    readAndroidMirrorWidth(),
+  );
   const sidebarPanelRef = useRef<PanelImperativeHandle | null>(null);
   const [openUpdateNonce, setOpenUpdateNonce] = useState(0);
   const autoStartAttempted = useRef(false);
@@ -752,9 +766,11 @@ export default function App() {
   );
   const draggingFiles = useFileDrop((paths) => void openDroppedFiles(paths));
 
-  // 停靠外部窗口时遵循 dockPrefs.collapseSidebar（默认自动收起会话栏腾出空间），未停靠时遵循全局折叠偏好
+  // 开启内嵌投屏或外部窗口停靠时遵循 dockPrefs.collapseSidebar（默认自动收起会话栏腾出空间），未开启时遵循全局折叠偏好
   const dockAttached = Boolean(dockStatus?.attached && dockStatus.window);
-  const effectiveSidebarCollapsed = dockAttached
+  const mirrorActive = Boolean(mirrorSession);
+  const companionActive = dockAttached || mirrorActive;
+  const effectiveSidebarCollapsed = companionActive
     ? dockPrefs.collapseSidebar
     : sidebarCollapsed;
 
@@ -799,7 +815,7 @@ export default function App() {
   );
 
   const handleToggleSidebar = useCallback(() => {
-    if (dockAttached) {
+    if (companionActive) {
       updateDockPrefs((prev) => ({
         ...prev,
         collapseSidebar: !prev.collapseSidebar,
@@ -811,7 +827,7 @@ export default function App() {
       writeSidebarCollapsed(next);
       return next;
     });
-  }, [dockAttached, updateDockPrefs]);
+  }, [companionActive, updateDockPrefs]);
 
   // ⌘/Ctrl + B 快捷切换左侧会话栏显隐（与主流 IDE / 调试工具一致）
   useEffect(() => {
@@ -831,10 +847,43 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleToggleSidebar]);
 
+  const handleStartAndroidMirror = useCallback(
+    async (device: AndroidDeviceInfo) => {
+      if (dockAttached) {
+        await api.detachExternalWindow(true).catch(() => {});
+        setDockStatus(null);
+      }
+      const session = await api.startAndroidMirror(device.serial);
+      setMirrorSession(session);
+      setNotice({
+        text: t("androidMirrorStartedNotice", {
+          name: session.deviceName || device.displayName,
+        }),
+        error: false,
+      });
+    },
+    [dockAttached, t],
+  );
+
+  const handleStopAndroidMirror = useCallback(async () => {
+    if (!desktop) return;
+    try {
+      await api.stopAndroidMirror();
+      setMirrorSession(null);
+      setNotice({ text: t("androidMirrorStoppedNotice"), error: false });
+    } catch (error) {
+      reportError(String(error));
+    }
+  }, [reportError, t]);
+
   const handleDockSelectWindow = useCallback(
     async (win: ExternalWindowInfo, mode: WindowDockMode) => {
       updateDockPrefs((prev) => ({ ...prev, mode }));
       try {
+        if (mirrorSession) {
+          await api.stopAndroidMirror().catch(() => {});
+          setMirrorSession(null);
+        }
         const next = await api.attachExternalWindow(win.id, mode);
         setDockStatus(next.attached ? next : null);
         const title =
@@ -848,7 +897,7 @@ export default function App() {
         reportError(String(error));
       }
     },
-    [reportError, t, updateDockPrefs],
+    [mirrorSession, reportError, t, updateDockPrefs],
   );
 
   const handleDockModeChange = useCallback(
@@ -1490,10 +1539,23 @@ export default function App() {
         id: "cmd:window-dock",
         group: t("paletteGroupActions"),
         title: t("windowDockPaletteAttach"),
-        keywords: "dock window simulator emulator attach 停靠 模拟器 窗口",
+        keywords:
+          "dock window simulator emulator attach android scrcpy 停靠 模拟器 窗口 投屏 内嵌",
         disabled: !desktop,
         run: () => setDockPickerOpen(true),
       },
+      ...(mirrorActive
+        ? [
+            {
+              id: "cmd:android-mirror-stop",
+              group: t("paletteGroupActions"),
+              title: t("androidMirrorPaletteStop"),
+              keywords: "android mirror scrcpy stop close 投屏 关闭",
+              disabled: !desktop,
+              run: () => void handleStopAndroidMirror(),
+            },
+          ]
+        : []),
       ...(dockAttached
         ? [
             {
@@ -1542,7 +1604,9 @@ export default function App() {
     busy,
     saving,
     dockAttached,
+    mirrorActive,
     handleDockDetach,
+    handleStopAndroidMirror,
     handleToggleSidebar,
   ]);
 
@@ -1654,31 +1718,49 @@ export default function App() {
               <Button
                 variant="ghost"
                 className={
-                  dockAttached
+                  companionActive
                     ? "dock-toolbar-btn is-active"
                     : "dock-toolbar-btn"
                 }
                 onClick={() => setDockPickerOpen(true)}
                 title={
-                  dockAttached && dockStatus?.window
-                    ? t("windowDockActiveHint", {
-                        title:
-                          dockStatus.window.title || dockStatus.window.appName,
+                  mirrorSession
+                    ? t("androidMirrorActiveHint", {
+                        title: mirrorSession.deviceName,
                       })
-                    : t("windowDockTitle")
+                    : dockAttached && dockStatus?.window
+                      ? t("windowDockActiveHint", {
+                          title:
+                            dockStatus.window.title ||
+                            dockStatus.window.appName,
+                        })
+                      : t("windowDockTitle")
                 }
               >
-                {dockAttached ? (
+                {companionActive ? (
                   <span className="live-dot is-online" aria-hidden="true" />
                 ) : (
                   <PictureInPicture2 size={14} aria-hidden="true" />
                 )}
                 <span className="dock-toolbar-label">
-                  {dockAttached && dockStatus?.window
-                    ? dockStatus.window.title || dockStatus.window.appName
-                    : t("windowDockBtn")}
+                  {mirrorSession
+                    ? mirrorSession.deviceName
+                    : dockAttached && dockStatus?.window
+                      ? dockStatus.window.title || dockStatus.window.appName
+                      : t("windowDockBtn")}
                 </span>
               </Button>
+              {mirrorSession && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  title={t("androidMirrorStop")}
+                  aria-label={t("androidMirrorStop")}
+                  onClick={() => void handleStopAndroidMirror()}
+                >
+                  <X size={12} aria-hidden="true" />
+                </Button>
+              )}
               {dockAttached && (
                 <>
                   <Button
@@ -1858,6 +1940,22 @@ export default function App() {
       )}
       {!desktop && <div className="browser-notice">{t("browser")}</div>}
       <div className="workspace-body">
+        {mirrorSession && (
+          <Suspense fallback={null}>
+            <LazyAndroidMirrorPanel
+              session={mirrorSession}
+              width={mirrorWidth}
+              onWidthChange={setMirrorWidth}
+              onWidthCommit={(w) => {
+                setMirrorWidth(w);
+                writeAndroidMirrorWidth(w);
+              }}
+              onSwitchDevice={() => setDockPickerOpen(true)}
+              onStop={() => void handleStopAndroidMirror()}
+              onNotice={(text, error = false) => setNotice({ text, error })}
+            />
+          </Suspense>
+        )}
         <Group
           orientation="horizontal"
           className="panels"
@@ -1888,7 +1986,7 @@ export default function App() {
               desktop={desktop}
               busy={busy}
               saving={saving}
-              dockAttached={dockAttached}
+              dockAttached={companionActive}
               onOpenWindowDock={() => setDockPickerOpen(true)}
               onCollapseSidebar={handleToggleSidebar}
               onSelectSession={(sessionId) => {
@@ -2872,11 +2970,14 @@ export default function App() {
           <LazyWindowDockPickerDialog
             mode={dockPrefs.mode}
             attachedWindowId={dockStatus?.window?.id ?? null}
+            activeMirrorSerial={mirrorSession?.serial ?? null}
             onModeChange={handleDockModeChange}
             onSelectWindow={(win, mode) =>
               void handleDockSelectWindow(win, mode)
             }
             onDetach={() => void handleDockDetach()}
+            onStartAndroidMirror={handleStartAndroidMirror}
+            onStopAndroidMirror={() => void handleStopAndroidMirror()}
             onClose={() => setDockPickerOpen(false)}
           />
         )}

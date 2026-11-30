@@ -36,6 +36,7 @@ src-tauri/gen/
 
 # Packaged installers and signing material
 release-artifacts/
+.local-certs/
 *.p12
 *.pfx
 *.p8

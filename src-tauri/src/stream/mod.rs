@@ -47,6 +47,10 @@ pub struct StreamQuery {
     pub min_timestamp_micros: Option<i64>,
     /// 手动折叠的 blockId 集合。
     pub collapsed_blocks: Vec<String>,
+    /// 手动展开的 blockId 集合（覆盖自动折叠与全局紧凑态）。
+    pub expanded_blocks: Vec<String>,
+    /// 正文/JSON 行数超过该阈值时自动折叠（None 或 0 表示关闭自动折叠）。
+    pub auto_collapse_lines: Option<usize>,
     /// 是否全局切换为紧凑模式（仅展示框线与标题行）。
     pub compact_all: bool,
     pub line_offset: usize,
@@ -64,6 +68,8 @@ impl Default for StreamQuery {
             range: TimeRange::default(),
             min_timestamp_micros: None,
             collapsed_blocks: Vec::new(),
+            expanded_blocks: Vec::new(),
+            auto_collapse_lines: None,
             compact_all: false,
             line_offset: 0,
             line_limit: 200,
@@ -215,6 +221,8 @@ struct SnapshotKey {
     to: Option<String>,
     min_timestamp_micros: Option<i64>,
     collapsed_signature: String,
+    expanded_signature: String,
+    auto_collapse_lines: Option<usize>,
     compact_all: bool,
     tz_offset_east_seconds: i32,
 }
@@ -510,6 +518,13 @@ impl StreamCache {
         collapsed_sorted.dedup();
         let collapsed_signature = collapsed_sorted.join("\x1f");
 
+        let mut expanded_sorted = query.expanded_blocks.clone();
+        expanded_sorted.sort();
+        expanded_sorted.dedup();
+        let expanded_signature = expanded_sorted.join("\x1f");
+
+        let auto_collapse_lines = query.auto_collapse_lines.filter(|&n| n > 0);
+
         let snap_key = SnapshotKey {
             scope_kind,
             scope_id: scope_id.clone(),
@@ -525,6 +540,8 @@ impl StreamCache {
             to: query.range.to.clone(),
             min_timestamp_micros: query.min_timestamp_micros,
             collapsed_signature,
+            expanded_signature,
+            auto_collapse_lines,
             compact_all: query.compact_all,
             tz_offset_east_seconds: tz,
         };
@@ -611,6 +628,7 @@ impl StreamCache {
         });
 
         let collapsed_set: HashSet<&str> = collapsed_sorted.iter().map(String::as_str).collect();
+        let expanded_set: HashSet<&str> = expanded_sorted.iter().map(String::as_str).collect();
         let mut prefix_lines = Vec::with_capacity(blocks.len() + 1);
         let mut entries = Vec::with_capacity(blocks.len());
         let mut total = 0usize;
@@ -619,8 +637,18 @@ impl StreamCache {
         for block in blocks {
             let full_lines = block.line_count();
             let collapsible = full_lines > 3;
+            let body_lines = block
+                .lines
+                .iter()
+                .filter(|line| line.role == LineRole::Body)
+                .count();
+            let auto_collapsed =
+                auto_collapse_lines.is_some_and(|threshold| body_lines > threshold);
             let collapsed = collapsible
-                && (query.compact_all || collapsed_set.contains(block.block_id.as_str()));
+                && !expanded_set.contains(block.block_id.as_str())
+                && (query.compact_all
+                    || collapsed_set.contains(block.block_id.as_str())
+                    || auto_collapsed);
             let visible_lines = if collapsed { 3 } else { full_lines };
             let hidden_lines = full_lines.saturating_sub(visible_lines);
             total += visible_lines;
@@ -1823,5 +1851,79 @@ mod tests {
             res_block.remote_body.as_ref().and_then(|h| h.size),
             Some(2048)
         );
+    }
+
+    #[test]
+    fn auto_collapses_long_json_blocks_and_allows_per_block_manual_expand() {
+        let mut cache = StreamCache::default();
+        let mut big_obj = serde_json::Map::new();
+        for idx in 0..30 {
+            big_obj.insert(format!("field_{idx}"), json!(idx));
+        }
+        let net = vec![sample_network_entry(
+            "big-json",
+            "2026-11-30T01:30:10.000Z",
+            Some("2026-11-30T01:30:11.000Z"),
+            json!({
+                "kind": "text",
+                "type": "application/json",
+                "text": Value::Object(big_obj).to_string()
+            }),
+        )];
+
+        // 设置正文自动折叠阈值为 12 行，超长 JSON 响应块自动折叠为 3 行摘要
+        let snap_auto = cache
+            .build_snapshot(
+                &Scope::Network {
+                    id: "live-auto".into(),
+                },
+                "v1".into(),
+                &net,
+                &[],
+                &StreamQuery {
+                    auto_collapse_lines: Some(12),
+                    ..StreamQuery::default()
+                },
+            )
+            .unwrap();
+        let res_entry = snap_auto
+            .entries
+            .iter()
+            .find(|e| e.block.kind == "http-response")
+            .unwrap();
+        assert!(res_entry.collapsed);
+        assert_eq!(res_entry.visible_lines, 3);
+        assert!(res_entry.hidden_lines > 20);
+        // 复制折叠块依然返回完整原文
+        assert!(
+            snap_auto
+                .block_text(&res_entry.block.block_id)
+                .unwrap()
+                .contains("field_29")
+        );
+
+        // 手动将该块加入 expanded_blocks 后仅展开该单块
+        let snap_expanded = cache
+            .build_snapshot(
+                &Scope::Network {
+                    id: "live-auto".into(),
+                },
+                "v1".into(),
+                &net,
+                &[],
+                &StreamQuery {
+                    auto_collapse_lines: Some(12),
+                    expanded_blocks: vec![res_entry.block.block_id.clone()],
+                    ..StreamQuery::default()
+                },
+            )
+            .unwrap();
+        let expanded_entry = snap_expanded
+            .entries
+            .iter()
+            .find(|e| e.block.kind == "http-response")
+            .unwrap();
+        assert!(!expanded_entry.collapsed);
+        assert!(expanded_entry.visible_lines > 30);
     }
 }

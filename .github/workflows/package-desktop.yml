@@ -82,6 +82,30 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: 导入可选 macOS 固定自签名证书
+        if: runner.os == 'macOS'
+        env:
+          SELF_SIGNED_P12: ${{ secrets.PEEK_MACOS_SELF_SIGNED_P12 }}
+          SELF_SIGNED_PASSWORD: ${{ secrets.PEEK_MACOS_SELF_SIGNED_PASSWORD }}
+          SELF_SIGNED_IDENTITY: ${{ secrets.PEEK_MACOS_SIGN_IDENTITY }}
+        shell: bash
+        run: |
+          if [ -z "$SELF_SIGNED_P12" ] || [ -z "$SELF_SIGNED_IDENTITY" ]; then
+            echo "未配置固定自签名证书 Secret，沿用默认 ad-hoc 签名构建"
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/peek-selfsign.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -base64 24)"
+          P12_PATH="$RUNNER_TEMP/peek-selfsign.p12"
+          echo "$SELF_SIGNED_P12" | base64 --decode > "$P12_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$P12_PATH" -P "$SELF_SIGNED_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          echo "PEEK_MACOS_SIGN_IDENTITY=$SELF_SIGNED_IDENTITY" >> "$GITHUB_ENV"
+          rm -f "$P12_PATH"
       - name: 准备桌面更新签名配置
         if: env.UPDATER_SIGNING == 'true'
         env:
