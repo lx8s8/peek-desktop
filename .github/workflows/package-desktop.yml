@@ -146,7 +146,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.14.0'
+          gradle-version: '8.14.3'
       - name: 编译 hev-socks5-tunnel 三架构原生库并打包 Android 伴侣 APK
         shell: bash
         run: |

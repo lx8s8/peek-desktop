@@ -428,54 +428,53 @@ echo "REMOVED"
 }
 
 /// 探测 iOS 抓包环境（macOS 下的 Xcode Simulator 与 `rvictl`）。
+#[cfg(not(target_os = "macos"))]
 pub fn inspect_ios_environment() -> IosCaptureEnvironment {
-    #[cfg(not(target_os = "macos"))]
-    {
+    IosCaptureEnvironment {
+        is_macos: false,
+        simctl_available: false,
+        rvictl_available: false,
+        booted_simulators: Vec::new(),
+    }
+}
+
+/// 探测 iOS 抓包环境（macOS 下的 Xcode Simulator 与 `rvictl`）。
+#[cfg(target_os = "macos")]
+pub fn inspect_ios_environment() -> IosCaptureEnvironment {
+    let rvictl_available = Command::new("which")
+        .arg("rvictl")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    let sim_output = Command::new("xcrun")
+        .args(["simctl", "list", "devices", "booted", "-j"])
+        .output();
+
+    let Ok(output) = sim_output else {
         return IosCaptureEnvironment {
-            is_macos: false,
+            is_macos: true,
             simctl_available: false,
-            rvictl_available: false,
+            rvictl_available,
+            booted_simulators: Vec::new(),
+        };
+    };
+
+    if !output.status.success() {
+        return IosCaptureEnvironment {
+            is_macos: true,
+            simctl_available: false,
+            rvictl_available,
             booted_simulators: Vec::new(),
         };
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let rvictl_available = Command::new("which")
-            .arg("rvictl")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        let sim_output = Command::new("xcrun")
-            .args(["simctl", "list", "devices", "booted", "-j"])
-            .output();
-
-        let Ok(output) = sim_output else {
-            return IosCaptureEnvironment {
-                is_macos: true,
-                simctl_available: false,
-                rvictl_available,
-                booted_simulators: Vec::new(),
-            };
-        };
-
-        if !output.status.success() {
-            return IosCaptureEnvironment {
-                is_macos: true,
-                simctl_available: false,
-                rvictl_available,
-                booted_simulators: Vec::new(),
-            };
-        }
-
-        let booted_simulators = parse_simctl_booted_devices(&output.stdout);
-        IosCaptureEnvironment {
-            is_macos: true,
-            simctl_available: true,
-            rvictl_available,
-            booted_simulators,
-        }
+    let booted_simulators = parse_simctl_booted_devices(&output.stdout);
+    IosCaptureEnvironment {
+        is_macos: true,
+        simctl_available: true,
+        rvictl_available,
+        booted_simulators,
     }
 }
 
@@ -518,49 +517,50 @@ pub fn parse_simctl_booted_devices(json_bytes: &[u8]) -> Vec<IosSimulatorInfo> {
 }
 
 /// 方案 I1（macOS）：向运行中的 iOS 模拟器一键注入根 CA 证书。
+#[cfg(not(target_os = "macos"))]
+pub fn install_ios_simulator_ca(
+    _udid: &str,
+    _ca_info: &CaInfo,
+) -> Result<MobileActionResult, String> {
+    Err("iOS 模拟器证书注入仅支持在 macOS 上运行".into())
+}
+
+/// 方案 I1（macOS）：向运行中的 iOS 模拟器一键注入根 CA 证书。
+#[cfg(target_os = "macos")]
 pub fn install_ios_simulator_ca(
     udid: &str,
     ca_info: &CaInfo,
 ) -> Result<MobileActionResult, String> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (udid, ca_info);
-        return Err("iOS 模拟器证书注入仅支持在 macOS 上运行".into());
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let target = if udid.trim().is_empty() {
-            "booted"
+    let target = if udid.trim().is_empty() {
+        "booted"
+    } else {
+        udid.trim()
+    };
+    let output = Command::new("xcrun")
+        .args([
+            "simctl",
+            "keychain",
+            target,
+            "add-root-cert",
+            &ca_info.cer_path,
+        ])
+        .output()
+        .map_err(|e| format!("执行 xcrun simctl 失败: {e}"))?;
+    if output.status.success() {
+        Ok(MobileActionResult {
+            ok: true,
+            message: format!("已将 Peek 根 CA 注入到 iOS 模拟器 ({target}) 信任钥匙串"),
+            detail: Some(
+                "iOS 模拟器自动复用宿主机 macOS 系统网络；如果抓包模拟器 HTTPS，请将 macOS 系统代理指向当前端口或在 Flutter 中配置代理即可。".into(),
+            ),
+        })
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Err(if err.is_empty() {
+            "simctl add-root-cert 执行失败".into()
         } else {
-            udid.trim()
-        };
-        let output = Command::new("xcrun")
-            .args([
-                "simctl",
-                "keychain",
-                target,
-                "add-root-cert",
-                &ca_info.cer_path,
-            ])
-            .output()
-            .map_err(|e| format!("执行 xcrun simctl 失败: {e}"))?;
-        if output.status.success() {
-            Ok(MobileActionResult {
-                ok: true,
-                message: format!("已将 Peek 根 CA 注入到 iOS 模拟器 ({target}) 信任钥匙串"),
-                detail: Some(
-                    "iOS 模拟器自动复用宿主机 macOS 系统网络；如果抓包模拟器 HTTPS，请将 macOS 系统代理指向当前端口或在 Flutter 中配置代理即可。".into(),
-                ),
-            })
-        } else {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            Err(if err.is_empty() {
-                "simctl add-root-cert 执行失败".into()
-            } else {
-                err
-            })
-        }
+            err
+        })
     }
 }
 
