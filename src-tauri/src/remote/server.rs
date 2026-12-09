@@ -331,6 +331,58 @@ impl Remote {
         self.changed();
         Ok(())
     }
+
+    /// 为本地扩展抓包等内置采集源开启一条在线实时会话（绕过 WebSocket 握手，直接复用实时流存储与订阅推送）。
+    pub fn begin_local_session(
+        &self,
+        device_id: &str,
+        network_id: &str,
+        connection_id: &str,
+        header: Value,
+    ) -> Result<String> {
+        let (tx, _rx) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let (key, _evicted) = {
+            let mut store = self.store.lock().map_err(|_| "internalError")?;
+            let out = store.begin_with_eviction(
+                device_id,
+                network_id,
+                connection_id,
+                header,
+                tx,
+                cancel,
+            )?;
+            // 本地采集源无需全量快照同步阶段，直接置为实时态
+            store.synced(&out.0, connection_id);
+            out
+        };
+        self.changed();
+        Ok(key)
+    }
+
+    /// 向已建立的本地实时会话追加或更新一条网络记录并触发前端增量刷新。
+    pub fn upsert_local_entry(
+        &self,
+        session_key: &str,
+        connection_id: &str,
+        entry: StoredEntry,
+    ) -> Result<()> {
+        {
+            let mut store = self.store.lock().map_err(|_| "internalError")?;
+            store.upsert(session_key, connection_id, entry)?;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// 将本地实时会话标记为离线（已捕获的历史记录保留在会话列表供分析与导出）。
+    pub fn disconnect_local_session(&self, session_key: &str, connection_id: &str) {
+        if let Ok(mut store) = self.store.lock() {
+            store.disconnect(session_key, connection_id);
+        }
+        self.changed();
+    }
+
     pub async fn start(
         self: &Arc<Self>,
         host: String,

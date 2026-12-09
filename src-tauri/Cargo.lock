@@ -3102,10 +3102,12 @@ dependencies = [
 
 [[package]]
 name = "peek-desktop"
-version = "0.5.8"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
+ "brotli",
  "chrono",
+ "flate2",
  "futures-util",
  "httparse",
  "image",
@@ -3114,6 +3116,10 @@ dependencies = [
  "mdns-sd",
  "rand 0.9.5",
  "reqwest",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "semver",
  "serde",
  "serde_json",
@@ -3127,7 +3133,9 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
+ "time",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
  "url",

@@ -53,6 +53,13 @@ import type {
   WirelessMdnsDevice,
   WirelessQrProgress,
   WirelessQrSession,
+  CaptureSnapshot,
+  CaptureStartConfig,
+  CaptureRuntimeRules,
+  MobileCaptureGuides,
+  AndroidCaptureDeviceStatus,
+  MobileActionResult,
+  IosCaptureEnvironment,
 } from "./types";
 
 export const desktop = isTauri();
@@ -495,4 +502,92 @@ export const api = {
     }),
   revealPathInFolder: (path: string) =>
     invoke<void>("reveal_path_in_folder", { path }),
+  captureSnapshot: () =>
+    desktop
+      ? invoke<CaptureSnapshot>("capture_snapshot")
+      : Promise.resolve({
+          running: false,
+          host: "0.0.0.0",
+          port: 8889,
+          lanAddresses: [],
+          sessionId: null,
+          rules: {
+            mode: "passthrough",
+            includeHosts: [],
+            excludeHosts: [
+              "*.apple.com",
+              "*.icloud.com",
+              "*.googleapis.com",
+              "*.gstatic.com",
+            ],
+            recordPassthrough: true,
+            insecureUpstream: false,
+          },
+          stats: {
+            totalRequests: 0,
+            mitmSessions: 0,
+            passthroughTunnels: 0,
+            ingestedRequests: 0,
+            activeConnections: 0,
+          },
+          ca: null,
+        } satisfies CaptureSnapshot),
+  startCaptureProxy: (config: CaptureStartConfig) =>
+    invoke<CaptureSnapshot>("start_capture_proxy", { config }),
+  stopCaptureProxy: () => invoke<CaptureSnapshot>("stop_capture_proxy"),
+  updateCaptureRules: (rules: CaptureRuntimeRules) =>
+    invoke<CaptureSnapshot>("update_capture_rules", { rules }),
+  regenerateCaptureCa: () => invoke<CaptureSnapshot>("regenerate_capture_ca"),
+  exportCaptureCa: (format: "cer" | "pem" | "mobileconfig" | "android") =>
+    invoke<string | null>("export_capture_ca", { format }),
+  captureMobileGuides: (preferredHost?: string | null) =>
+    invoke<MobileCaptureGuides>("capture_mobile_guides", {
+      preferredHost: preferredHost ?? null,
+    }),
+  inspectAndroidCapture: (serial: string, adbPort?: number | null) =>
+    invoke<AndroidCaptureDeviceStatus>("inspect_android_capture", {
+      serial,
+      adbPort: adbPort ?? null,
+    }),
+  enableAndroidUsbProxy: (serial: string, adbPort?: number | null) =>
+    invoke<MobileActionResult>("enable_android_usb_proxy", {
+      serial,
+      adbPort: adbPort ?? null,
+    }),
+  disableAndroidUsbProxy: (serial: string, adbPort?: number | null) =>
+    invoke<MobileActionResult>("disable_android_usb_proxy", {
+      serial,
+      adbPort: adbPort ?? null,
+    }),
+  toggleAndroidVpnTunnel: (
+    serial: string,
+    enable: boolean,
+    adbPort?: number | null,
+  ) =>
+    invoke<MobileActionResult>("toggle_android_vpn_tunnel", {
+      serial,
+      enable,
+      adbPort: adbPort ?? null,
+    }),
+  installAndroidRootCa: (serial: string, adbPort?: number | null) =>
+    invoke<MobileActionResult>("install_android_root_ca", {
+      serial,
+      adbPort: adbPort ?? null,
+    }),
+  uninstallAndroidRootCa: (serial: string, adbPort?: number | null) =>
+    invoke<MobileActionResult>("uninstall_android_root_ca", {
+      serial,
+      adbPort: adbPort ?? null,
+    }),
+  inspectIosCapture: () =>
+    desktop
+      ? invoke<IosCaptureEnvironment>("inspect_ios_capture")
+      : Promise.resolve({
+          isMacos: false,
+          simctlAvailable: false,
+          rvictlAvailable: false,
+          bootedSimulators: [],
+        } satisfies IosCaptureEnvironment),
+  installIosSimulatorCa: (udid: string) =>
+    invoke<MobileActionResult>("install_ios_simulator_ca", { udid }),
 };

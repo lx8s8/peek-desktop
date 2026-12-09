@@ -1,5 +1,20 @@
 # 更新记录
 
+## 0.6.0 — 2026-12-09
+
+新增 **扩展网络抓包中心** 与 **Android / iOS 官方 VPN 伴侣安装包（APK / 无签名 IPA）**，单端口同时支持 HTTP Proxy、HTTPS MITM 解密、免证书 SNI 透传、SOCKS5 VPN 转发与免证书 Hook 明文回传。
+
+- **桌面端单端口多协议抓包引擎**：
+  - 自动识别 HTTP Proxy、HTTPS CONNECT、SOCKS5 与本地证书门户（`/ca`、`/ca.mobileconfig`、`/proxy.pac`、`/_peek/ingest`）
+  - 内置纯 Rust ECDSA P-256 根 CA、动态 SAN 站点子证书、OpenSSL `<hash>.0` 系统证书计算与 Apple `.mobileconfig` 描述文件生成
+  - 支持免证书透传（明文 HTTP + TLS ClientHello SNI/ALPN 统计，不破坏 SSL Pinning）与 HTTPS MITM 解密热切换，实时写入现有工作区会话
+- **Android 4 套抓包方案与伴侣 APK**：
+  - 支持 USB 一键系统代理、Android VPN 伴侣全流量转发（内置 `hev-socks5-tunnel` 三架构原生库，支持按 App 分流捕获 Flutter 流量）、Root 系统 CA 无损 `tmpfs` 注入（兼容 Android 14+ Conscrypt APEX），以及免证书 Frida / eCapture (eBPF) 采集指引
+- **iOS 4 套抓包方案与伴侣无签名 IPA**：
+  - 支持 macOS Xcode iOS 模拟器一键注入根 CA、Wi-Fi / PAC + Safari 扫码装 `.mobileconfig`、内置 `NEPacketTunnelProvider` 的 iOS 伴侣无签名 IPA 与主流 VPN 客户端配置导入，以及免证书透传 / Frida / `rvictl` 方案
+
+安装和验证范围见 [0.6.0 发布说明](docs/releases/v0.6.0.md)。
+
 ## 0.5.6 — 2026-11-30
 
 新增精简 ADB 与 `scrcpy-server-v5.0.1` 一键自动安装能力，无需手动下载或配置完整 Android SDK Platform-Tools，Windows 与 macOS 开箱即用。

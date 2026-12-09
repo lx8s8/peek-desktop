@@ -4,6 +4,7 @@ import { archiveZh, archiveEn } from "./archive";
 import { menuZh, menuEn } from "./menu";
 import { reviewZh, reviewEn } from "./review";
 import { remoteZh, remoteEn } from "./remote";
+import { captureZh, captureEn } from "./capture";
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { readPreference } from "../preferences";
@@ -201,6 +202,7 @@ void i18n.use(initReactI18next).init({
         ...archiveZh,
         ...bodyZh,
         ...aboutZh,
+        ...captureZh,
       },
     },
     en: {
@@ -212,6 +214,7 @@ void i18n.use(initReactI18next).init({
         ...archiveEn,
         ...bodyEn,
         ...aboutEn,
+        ...captureEn,
       },
     },
   },

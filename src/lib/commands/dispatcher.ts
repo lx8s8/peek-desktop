@@ -14,6 +14,7 @@ export const definitions = {
   "session.save": { label: "menuSaveNetwork", accelerator: "CmdOrCtrl+S" },
   "session.close": { label: "close", accelerator: "CmdOrCtrl+Shift+W" },
   "connection.open": { label: "connection", accelerator: "CmdOrCtrl+K" },
+  "capture.open": { label: "captureBtn", accelerator: "CmdOrCtrl+Shift+K" },
   "connection.stop": { label: "stopListening" },
   "connection.pair": { label: "newPairingCode" },
   "palette.open": { label: "commandPaletteTitle", accelerator: "CmdOrCtrl+P" },

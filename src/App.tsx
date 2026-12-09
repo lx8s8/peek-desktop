@@ -63,6 +63,7 @@ import { useFileDrop } from "./features/files/useFileDrop";
 import { AboutPanel } from "./features/about/AboutPanel";
 import { useAutoUpdateCheck } from "./features/about/useAutoUpdateCheck";
 import { ConnectionPanel } from "./features/connection/ConnectionPanel";
+import { CapturePanel } from "./features/capture/CapturePanel";
 import { SessionSidebar } from "./features/connection/SessionSidebar";
 import {
   formatRunStartedAt,
@@ -1558,6 +1559,14 @@ export default function App() {
         run: () => commands.dispatch("connection.open"),
       },
       {
+        id: "cmd:capture",
+        group: t("paletteGroupActions"),
+        title: t("captureTitle"),
+        shortcut: "⇧⌘K",
+        disabled: !desktop,
+        run: () => commands.dispatch("capture.open"),
+      },
+      {
         id: "cmd:pair",
         group: t("paletteGroupActions"),
         title: t("newPairingCode"),
@@ -1770,6 +1779,16 @@ export default function App() {
             setAliasTarget({ deviceId, reportedName })
           }
           onChange={refresh}
+          onError={reportError}
+        />
+        <CapturePanel
+          adbPort={adbPort}
+          onSessionReady={(sessionId) => {
+            setIndependent(null);
+            setActiveId(sessionId);
+          }}
+          onChange={refresh}
+          onNotice={(text) => setNotice({ text, error: false })}
           onError={reportError}
         />
         <span className={`mode-badge ${remote.listening ? "is-live" : ""}`}>

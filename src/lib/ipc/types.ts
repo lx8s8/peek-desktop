@@ -672,3 +672,116 @@ export interface PluginTestResult {
   details: string | null;
   recentBuilds?: ServiceBuildSummary[];
 }
+
+export type CaptureMode = "passthrough" | "mitm";
+
+export interface CaptureRuntimeRules {
+  mode: CaptureMode;
+  includeHosts: string[];
+  excludeHosts: string[];
+  recordPassthrough: boolean;
+  insecureUpstream: boolean;
+}
+
+export interface CaptureStartConfig {
+  host: string;
+  port: number;
+  mode: CaptureMode;
+  includeHosts: string[];
+  excludeHosts: string[];
+  recordPassthrough: boolean;
+  insecureUpstream: boolean;
+  sessionName?: string | null;
+}
+
+export interface CaptureStats {
+  totalRequests: number;
+  mitmSessions: number;
+  passthroughTunnels: number;
+  ingestedRequests: number;
+  activeConnections: number;
+}
+
+export interface CaInfo {
+  commonName: string;
+  sha256Fingerprint: string;
+  androidCertHash: string;
+  androidSystemFilename: string;
+  notBefore: string;
+  notAfter: string;
+  storageDir: string;
+  pemPath: string;
+  cerPath: string;
+  mobileconfigPath: string;
+  androidFilePath: string;
+}
+
+export interface CaptureSnapshot {
+  running: boolean;
+  host: string;
+  port: number;
+  lanAddresses: string[];
+  sessionId: string | null;
+  rules: CaptureRuntimeRules;
+  stats: CaptureStats;
+  ca: CaInfo | null;
+}
+
+export interface AndroidCaptureDeviceStatus {
+  serial: string;
+  model: string;
+  apiLevel: number | null;
+  androidRelease: string | null;
+  rooted: boolean;
+  rootMethod: string | null;
+  globalHttpProxy: string | null;
+  reverseActive: boolean;
+  systemCaInstalled: boolean;
+  systemCaPath: string | null;
+}
+
+export interface MobileActionResult {
+  ok: boolean;
+  message: string;
+  detail: string | null;
+}
+
+export interface IosSimulatorInfo {
+  udid: string;
+  name: string;
+  runtime: string;
+  state: string;
+}
+
+export interface IosCaptureEnvironment {
+  isMacos: boolean;
+  simctlAvailable: boolean;
+  rvictlAvailable: boolean;
+  bootedSimulators: IosSimulatorInfo[];
+}
+
+export interface IosVpnConfigSnippets {
+  shadowrocketUri: string;
+  surgeStashLine: string;
+  clashYaml: string;
+  quantumultXLine: string;
+}
+
+export interface MobileCaptureGuides {
+  host: string;
+  port: number;
+  portalUrl: string;
+  iosMobileconfigUrl: string;
+  androidCerUrl: string;
+  androidSystemCaUrl: string;
+  pacUrl: string;
+  ingestUrl: string;
+  socks5Uri: string;
+  httpProxyUri: string;
+  androidVpnConfig: string;
+  iosVpnConfigs: IosVpnConfigSnippets;
+  androidFridaScript: string;
+  androidEbpfCommand: string;
+  iosFridaScript: string;
+  iosRvictlCommand: string;
+}

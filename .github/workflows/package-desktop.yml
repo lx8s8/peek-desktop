@@ -3,9 +3,9 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['src/**', 'src-tauri/**', 'scripts/**', 'package.json', 'pnpm-lock.yaml', 'assets/**', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'third-party/**', '.github/**']
+    paths: ['src/**', 'src-tauri/**', 'companion/**', 'scripts/**', 'package.json', 'pnpm-lock.yaml', 'assets/**', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'third-party/**', '.github/**']
   pull_request:
-    paths: ['src/**', 'src-tauri/**', 'scripts/**', 'package.json', 'pnpm-lock.yaml', 'assets/**', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'third-party/**', '.github/**']
+    paths: ['src/**', 'src-tauri/**', 'companion/**', 'scripts/**', 'package.json', 'pnpm-lock.yaml', 'assets/**', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'third-party/**', '.github/**']
   workflow_dispatch:
     inputs:
       create_draft:
@@ -132,9 +132,100 @@ jobs:
           path: release-artifacts/
           if-no-files-found: error
           retention-days: 7
+  package-android-companion:
+    needs: checks
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.0'
+      - name: 编译 hev-socks5-tunnel 三架构原生库并打包 Android 伴侣 APK
+        shell: bash
+        run: |
+          APP_VERSION="$(node -p "require('./package.json').version")"
+          IFS='.' read -r MAJ MIN PAT <<< "$APP_VERSION"
+          VERSION_CODE=$((MAJ * 10000 + MIN * 100 + PAT))
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$ANDROID_NDK_HOME" ] || [ ! -x "$ANDROID_NDK_HOME/ndk-build" ]; then
+            ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME/ndk"/* 2>/dev/null | sort -V | tail -n 1 || true)"
+            export ANDROID_NDK_HOME
+          fi
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          chmod +x companion/android-vpn/scripts/build-hev-native.sh
+          ./companion/android-vpn/scripts/build-hev-native.sh
+          gradle -p companion/android-vpn assembleRelease \
+            -PpeekVersionName="$APP_VERSION" \
+            -PpeekVersionCode="$VERSION_CODE" \
+            --no-daemon
+          mkdir -p mobile-artifacts
+          APK_NAME="Peek-Companion_${APP_VERSION}_android-universal.apk"
+          cp companion/android-vpn/app/build/outputs/apk/release/app-release.apk "mobile-artifacts/${APK_NAME}"
+          ls -lh "mobile-artifacts/${APK_NAME}"
+          unzip -l "mobile-artifacts/${APK_NAME}" | grep "libhev-socks5-tunnel.so"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: peek-companion-android
+          path: mobile-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+  package-ios-companion:
+    needs: checks
+    timeout-minutes: 30
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 安装 XcodeGen 并无签名编译打包 iOS 伴侣 IPA
+        shell: bash
+        run: |
+          APP_VERSION="$(node -p "require('./package.json').version")"
+          IFS='.' read -r MAJ MIN PAT <<< "$APP_VERSION"
+          VERSION_CODE=$((MAJ * 10000 + MIN * 100 + PAT))
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          pushd companion/ios-vpn
+          xcodegen generate
+          xcodebuild \
+            -project PeekCompanion.xcodeproj \
+            -scheme PeekCompanion \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$APP_VERSION" \
+            CURRENT_PROJECT_VERSION="$VERSION_CODE" \
+            build
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/PeekCompanion.app build/Payload/
+          IPA_NAME="Peek-Companion_${APP_VERSION}_ios-arm64-unsigned.ipa"
+          (cd build && zip -qr "$IPA_NAME" Payload)
+          popd
+          mkdir -p mobile-artifacts
+          cp "companion/ios-vpn/build/${IPA_NAME}" "mobile-artifacts/${IPA_NAME}"
+          ls -lh "mobile-artifacts/${IPA_NAME}"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: peek-companion-ios
+          path: mobile-artifacts/
+          if-no-files-found: error
+          retention-days: 7
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_draft)
-    needs: package
+    needs: [package, package-android-companion, package-ios-companion]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -153,9 +244,23 @@ jobs:
           pattern: peek-*-unsigned
           path: release-artifacts
           merge-multiple: true
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: peek-companion-*
+          path: mobile-artifacts
+          merge-multiple: true
       - name: 核对全部平台的产物
         id: release
-        run: node scripts/prepare-release.mjs
+        run: |
+          node scripts/prepare-release.mjs
+          for f in mobile-artifacts/*.apk mobile-artifacts/*.ipa; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            cp "$f" "release-artifacts/$base"
+            sha="$(sha256sum "release-artifacts/$base" | awk '{print $1}')"
+            echo "$sha  $base" >> release-artifacts/SHA256SUMS.txt
+          done
+          LC_ALL=C sort -o release-artifacts/SHA256SUMS.txt release-artifacts/SHA256SUMS.txt
       - name: 上传并发布版本
         env:
           APP_VERSION: ${{ steps.release.outputs.version }}
@@ -173,7 +278,7 @@ jobs:
             if [ "$GITHUB_REF_TYPE" = tag ]; then verify=(--verify-tag); fi
             gh release create "$tag" --draft "${verify[@]}" --target "$GITHUB_SHA" --title "Peek Desktop $tag" --notes-file release-artifacts/RELEASE_NOTES.md
           fi
-          gh release upload "$tag" --clobber release-artifacts/*.dmg release-artifacts/*.exe release-artifacts/*.app.tar.gz release-artifacts/latest.json release-artifacts/manifest-*.json release-artifacts/SHA256SUMS.txt
+          gh release upload "$tag" --clobber release-artifacts/*.dmg release-artifacts/*.exe release-artifacts/*.app.tar.gz release-artifacts/*.apk release-artifacts/*.ipa release-artifacts/latest.json release-artifacts/manifest-*.json release-artifacts/SHA256SUMS.txt
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             gh release edit "$tag" --draft=false --prerelease=false --latest
           fi

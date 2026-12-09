@@ -55,6 +55,7 @@ pub struct AppState {
     plugins: Arc<Mutex<crate::plugins::PluginManager>>,
     window_dock: Arc<crate::window_dock::WindowDockManager>,
     android_mirror: Arc<crate::mirror::AndroidMirrorManager>,
+    capture: Arc<crate::capture::CaptureManager>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1134,6 +1135,7 @@ pub fn save_before_exit(app: &tauri::AppHandle) -> bool {
     let state = app.state::<AppState>();
     state.window_dock.cleanup_on_exit(app);
     state.android_mirror.cleanup_on_exit();
+    state.capture.stop_blocking();
     if state.shutdown.swap(true, Ordering::SeqCst) {
         return false;
     }
@@ -1317,6 +1319,19 @@ pub fn start_remote(app: &tauri::App) -> std::result::Result<(), Box<dyn std::er
         .app_config_dir()
         .or_else(|_| app.path().app_data_dir())?;
     crate::remote::pairing::configure_local_vault_dir(base_dir);
+    Ok(())
+}
+
+/// 在应用启动时初始化扩展抓包根 CA 目录（自动加载或生成持久化根 CA 及移动描述文件）。
+pub fn start_capture(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    let base_dir = app
+        .path()
+        .app_data_dir()
+        .or_else(|_| app.path().app_config_dir())?;
+    let ca_dir = base_dir.join("capture-ca");
+    let state = app.state::<AppState>();
+    let _ = state.capture.init_storage(ca_dir);
     Ok(())
 }
 
@@ -1821,4 +1836,220 @@ pub async fn reveal_path_in_folder(app: tauri::AppHandle, path: String) -> Resul
             .reveal_item_in_dir(&target)
             .map_err(|e| format!("无法定位文件: {e}"))
     }
+}
+
+// =============================================================================
+// 扩展网络抓包（桌面多协议代理 + Android / iOS 多方案控制）
+// =============================================================================
+
+#[tauri::command]
+pub async fn capture_snapshot(
+    state: State<'_, AppState>,
+) -> Result<crate::capture::CaptureSnapshot> {
+    state.capture.snapshot().await
+}
+
+#[tauri::command]
+pub async fn start_capture_proxy(
+    state: State<'_, AppState>,
+    config: crate::capture::CaptureStartConfig,
+) -> Result<crate::capture::CaptureSnapshot> {
+    state.capture.start(Arc::clone(&state.remote), config).await
+}
+
+#[tauri::command]
+pub async fn stop_capture_proxy(
+    state: State<'_, AppState>,
+) -> Result<crate::capture::CaptureSnapshot> {
+    state.capture.stop().await;
+    state.capture.snapshot().await
+}
+
+#[tauri::command]
+pub async fn update_capture_rules(
+    state: State<'_, AppState>,
+    rules: crate::capture::CaptureRuntimeRules,
+) -> Result<crate::capture::CaptureSnapshot> {
+    state.capture.update_rules(rules)?;
+    state.capture.snapshot().await
+}
+
+#[tauri::command]
+pub async fn regenerate_capture_ca(
+    state: State<'_, AppState>,
+) -> Result<crate::capture::CaptureSnapshot> {
+    let mgr = Arc::clone(&state.capture);
+    tauri::async_runtime::spawn_blocking(move || mgr.regenerate_ca())
+        .await
+        .map_err(|_| "internalError".to_string())??;
+    state.capture.snapshot().await
+}
+
+#[tauri::command]
+pub async fn export_capture_ca(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    format: String,
+) -> Result<Option<String>> {
+    let ca = state.capture.ensure_ca()?;
+    let info = ca.info()?;
+    let (default_name, ext) = match format.as_str() {
+        "cer" | "crt" | "der" => ("peek-root-ca.cer".to_owned(), "cer"),
+        "mobileconfig" => ("peek-root-ca.mobileconfig".to_owned(), "mobileconfig"),
+        "android" | "0" => (info.android_system_filename.clone(), "0"),
+        _ => ("peek-root-ca.pem".to_owned(), "pem"),
+    };
+    let fmt = format.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = app
+            .dialog()
+            .file()
+            .set_file_name(&default_name)
+            .add_filter("CA Certificate", &[ext])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let dest = path.into_path().map_err(|_| "invalidPath".to_string())?;
+        let written = ca.export_to(&dest, &fmt)?;
+        Ok(Some(written.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
+}
+
+#[tauri::command]
+pub async fn capture_mobile_guides(
+    state: State<'_, AppState>,
+    preferred_host: Option<String>,
+) -> Result<crate::capture::MobileCaptureGuides> {
+    state.capture.mobile_guides(preferred_host.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn inspect_android_capture(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    adb_port: Option<u16>,
+) -> Result<crate::capture::AndroidCaptureDeviceStatus> {
+    let snap = state.capture.snapshot().await?;
+    let ca_info = snap.ca.ok_or("CA 尚未初始化")?;
+    let proxy_port = snap.port;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::capture::mobile::inspect_android_device(
+            Some(&app),
+            &serial,
+            adb_port,
+            proxy_port,
+            &ca_info,
+        )
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
+}
+
+#[tauri::command]
+pub async fn enable_android_usb_proxy(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    adb_port: Option<u16>,
+) -> Result<crate::capture::MobileActionResult> {
+    let snap = state.capture.snapshot().await?;
+    let proxy_port = snap.port;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::capture::mobile::enable_android_usb_proxy(Some(&app), &serial, adb_port, proxy_port)
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
+}
+
+#[tauri::command]
+pub async fn disable_android_usb_proxy(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    adb_port: Option<u16>,
+) -> Result<crate::capture::MobileActionResult> {
+    let snap = state.capture.snapshot().await?;
+    let proxy_port = snap.port;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::capture::mobile::disable_android_usb_proxy(Some(&app), &serial, adb_port, proxy_port)
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
+}
+
+#[tauri::command]
+pub async fn toggle_android_vpn_tunnel(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    adb_port: Option<u16>,
+    enable: bool,
+) -> Result<crate::capture::MobileActionResult> {
+    let snap = state.capture.snapshot().await?;
+    let proxy_port = snap.port;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::capture::mobile::toggle_android_vpn_tunnel(
+            Some(&app),
+            &serial,
+            adb_port,
+            proxy_port,
+            enable,
+        )
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
+}
+
+#[tauri::command]
+pub async fn install_android_root_ca(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    adb_port: Option<u16>,
+) -> Result<crate::capture::MobileActionResult> {
+    let ca_info = state.capture.ca_info()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::capture::mobile::install_android_root_ca(Some(&app), &serial, adb_port, &ca_info)
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
+}
+
+#[tauri::command]
+pub async fn uninstall_android_root_ca(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    serial: String,
+    adb_port: Option<u16>,
+) -> Result<crate::capture::MobileActionResult> {
+    let ca_info = state.capture.ca_info()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::capture::mobile::uninstall_android_root_ca(Some(&app), &serial, adb_port, &ca_info)
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
+}
+
+#[tauri::command]
+pub async fn inspect_ios_capture() -> Result<crate::capture::IosCaptureEnvironment> {
+    tauri::async_runtime::spawn_blocking(crate::capture::mobile::inspect_ios_environment)
+        .await
+        .map_err(|_| "internalError".to_string())
+}
+
+#[tauri::command]
+pub async fn install_ios_simulator_ca(
+    state: State<'_, AppState>,
+    udid: String,
+) -> Result<crate::capture::MobileActionResult> {
+    let ca_info = state.capture.ca_info()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::capture::mobile::install_ios_simulator_ca(&udid, &ca_info)
+    })
+    .await
+    .map_err(|_| "internalError".to_string())?
 }

@@ -1,6 +1,7 @@
 pub mod app_info;
 pub mod archive;
 pub mod body;
+pub mod capture;
 mod commands;
 pub mod export;
 pub mod file_open;
@@ -39,6 +40,7 @@ pub fn run() {
             commands::start_recovery(app)?;
             commands::start_plugins(app)?;
             commands::start_remote(app)?;
+            commands::start_capture(app)?;
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -145,6 +147,21 @@ pub fn run() {
             commands::pick_directory,
             commands::save_android_screenshot,
             commands::reveal_path_in_folder,
+            commands::capture_snapshot,
+            commands::start_capture_proxy,
+            commands::stop_capture_proxy,
+            commands::update_capture_rules,
+            commands::regenerate_capture_ca,
+            commands::export_capture_ca,
+            commands::capture_mobile_guides,
+            commands::inspect_android_capture,
+            commands::enable_android_usb_proxy,
+            commands::disable_android_usb_proxy,
+            commands::toggle_android_vpn_tunnel,
+            commands::install_android_root_ca,
+            commands::uninstall_android_root_ca,
+            commands::inspect_ios_capture,
+            commands::install_ios_simulator_ca,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Peek Desktop")

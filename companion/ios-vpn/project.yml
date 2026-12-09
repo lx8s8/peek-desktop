@@ -1,0 +1,72 @@
+name: PeekCompanion
+options:
+  bundleIdPrefix: local.peek.companion
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.6.0"
+    CURRENT_PROJECT_VERSION: "600"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_BITCODE: "NO"
+
+targets:
+  PeekCompanion:
+    type: application
+    platform: iOS
+    sources:
+      - path: PeekCompanion
+    info:
+      path: PeekCompanion/Info.plist
+      properties:
+        CFBundleDisplayName: Peek VPN
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: 用于连接局域网内的 Peek Desktop 抓包代理服务。
+        CFBundleURLTypes:
+          - CFBundleURLName: local.peek.companion.socks5
+            CFBundleURLSchemes:
+              - socks5
+    entitlements:
+      path: PeekCompanion/PeekCompanion.entitlements
+      properties:
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+        com.apple.security.application-groups:
+          - group.local.peek.companion
+    dependencies:
+      - target: PeekPacketTunnel
+        embed: true
+
+  PeekPacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PeekPacketTunnel
+    info:
+      path: PeekPacketTunnel/Info.plist
+      properties:
+        CFBundleDisplayName: PeekPacketTunnel
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+    entitlements:
+      path: PeekPacketTunnel/PeekPacketTunnel.entitlements
+      properties:
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+        com.apple.security.application-groups:
+          - group.local.peek.companion
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: local.peek.companion.PeekCompanion.PacketTunnel

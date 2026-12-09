@@ -41,3 +41,10 @@ release-artifacts/
 *.pfx
 *.p8
 *.key
+
+# Companion mobile build artifacts
+companion/android-vpn/.gradle/
+companion/android-vpn/local.properties
+companion/android-vpn/app/src/main/jniLibs/
+companion/ios-vpn/*.xcodeproj/
+companion/ios-vpn/build/
