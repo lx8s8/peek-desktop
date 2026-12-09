@@ -1,5 +1,15 @@
 # 更新记录
 
+## 0.6.1 — 2026-12-09
+
+修复 Android VPN 伴侣开启后断网问题，补齐桌面代理 SOCKS5 UDP 转发与 DoT/DoH 保护，并精简扩展抓包界面文案。
+
+- **Android VPN 伴侣断网修复**：启用 `hev-socks5-tunnel` 内置 `mapdns`（`198.18.0.2:53`）与 `tunnel.ipv4`，彻底解决 USB 隧道与受限网络下的 DNS 解析失败。
+- **桌面 SOCKS5 UDP 与 DNS 保护**：补齐 SOCKS5 `UDP ASSOCIATE (0x03)` 中继（兼容第三方 SOCKS5 VPN 客户端 DNS，自动阻断 UDP 443 QUIC），强制透传 DoT 853 端口并默认跳过常见 DoH 域名。
+- **界面文案精简**：清理扩展抓包与移动端界面中的冗余宣传语，改为简洁直白的技术描述。
+
+安装和验证范围见 [0.6.1 发布说明](docs/releases/v0.6.1.md)。
+
 ## 0.6.0 — 2026-12-09
 
 新增 **扩展网络抓包中心** 与 **Android / iOS 官方 VPN 伴侣安装包（APK / 无签名 IPA）**，单端口同时支持 HTTP Proxy、HTTPS MITM 解密、免证书 SNI 透传、SOCKS5 VPN 转发与免证书 Hook 明文回传。

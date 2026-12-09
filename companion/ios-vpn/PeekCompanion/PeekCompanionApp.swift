@@ -110,7 +110,7 @@ struct ContentView: View {
                     }
                     .disabled(trimmedHost.isEmpty)
 
-                    Text("安装描述文件后，请前往「设置 → 通用 → 关于本机 → 证书信任设置」开启完全信任即可解密 HTTPS；若桌面端处于免证书透传模式，则无需安装描述文件。")
+                    Text("安装后在「设置 → 通用 → 关于本机 → 证书信任设置」开启信任即可解密 HTTPS；透传模式无需安装。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

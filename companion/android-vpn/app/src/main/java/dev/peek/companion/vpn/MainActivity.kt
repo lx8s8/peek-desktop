@@ -107,16 +107,16 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Peek VPN Companion"
-            textSize = 22f
+            text = "Peek VPN"
+            textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F8FAFC"))
         }
         val subtitle = TextView(this).apply {
             text = if (TProxyBridge.nativeLoaded) {
-                "内核就绪：TUN → SOCKS5 全流量转发（支持 Flutter / 原生 Socket）"
+                "SOCKS5 转发模式（含 mapdns）"
             } else {
-                "当前运行于 VPN HTTP Proxy 兼容模式"
+                "HTTP Proxy 兼容模式"
             }
             textSize = 12.5f
             setTextColor(Color.parseColor("#94A3B8"))
@@ -176,7 +176,7 @@ class MainActivity : Activity() {
             addView(quickRow)
 
             healthLabel = TextView(this@MainActivity).apply {
-                text = "提示：手机与电脑在同一局域网填电脑 IP；插 USB 时在桌面端开启「USB VPN 隧道」并填 127.0.0.1。"
+                text = "Wi-Fi 填电脑局域网 IP；USB 填 127.0.0.1（需桌面开启 USB 隧道）。"
                 textSize = 11.5f
                 setTextColor(Color.parseColor("#94A3B8"))
                 setPadding(0, dp(8), 0, 0)

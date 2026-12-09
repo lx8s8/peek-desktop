@@ -185,32 +185,32 @@ describe("CapturePanel", () => {
 
     await user.click(screen.getByRole("button", { name: "扩展抓包" }));
     expect(
-      await screen.findByRole("dialog", { name: "扩展网络抓包中心" }),
+      await screen.findByRole("dialog", { name: "扩展抓包" }),
     ).toBeTruthy();
 
     // 验证 Android 设备状态与 4 套方案加载
     await waitFor(() => {
       expect(screen.getByText(/已 Root \(adbd-root\)/)).toBeTruthy();
     });
-    expect(screen.getByText(/方案 2 · Android VPN 全流量转发/)).toBeTruthy();
+    expect(screen.getByText(/方案 2 · VPN 转发（SOCKS5）/)).toBeTruthy();
 
     // 启动抓包代理并验证会话回调
-    await user.click(screen.getByRole("button", { name: "启动抓包代理" }));
+    await user.click(screen.getByRole("button", { name: "启动代理" }));
     await waitFor(() => {
       expect(mocks.startCaptureProxy).toHaveBeenCalledTimes(1);
       expect(onSessionReady).toHaveBeenCalledWith("live-capture-1");
     });
 
     // 切换到 iOS 多方案并验证模拟器一键注入 CA
-    await user.click(screen.getByRole("tab", { name: "iOS 多方案" }));
+    await user.click(screen.getByRole("tab", { name: "iOS" }));
     expect(await screen.findByText("iPhone 16 Pro")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "注入根 CA" }));
+    await user.click(screen.getByRole("button", { name: "写入根 CA" }));
     await waitFor(() => {
       expect(mocks.installIosSimulatorCa).toHaveBeenCalledWith("SIM-001");
     });
 
     // 切换到证书与规则页签并验证根 CA 信息
-    await user.click(screen.getByRole("tab", { name: "证书与解密规则" }));
+    await user.click(screen.getByRole("tab", { name: "证书与规则" }));
     expect(await screen.findByText("AA:BB:CC:DD")).toBeTruthy();
   });
 });

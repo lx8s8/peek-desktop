@@ -25,7 +25,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
@@ -254,8 +254,9 @@ async fn handle_socks5_connection(
         .read_exact(&mut req_hdr)
         .await
         .map_err(|e| e.to_string())?;
-    if req_hdr[0] != 0x05 || req_hdr[1] != 0x01 {
-        // 仅处理 CONNECT (0x01)
+    let cmd = req_hdr[1];
+    if req_hdr[0] != 0x05 || (cmd != 0x01 && cmd != 0x03) {
+        // 仅支持 CONNECT (0x01) 与 UDP ASSOCIATE (0x03)
         let _ = client
             .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await;
@@ -306,6 +307,10 @@ async fn handle_socks5_connection(
         .map_err(|e| e.to_string())?;
     let target_port = u16::from_be_bytes(port_bytes);
 
+    if cmd == 0x03 {
+        return handle_socks5_udp_associate(client).await;
+    }
+
     // 先应答 SOCKS5 成功，随后根据首包协议类型分流（这样即便目标为 IP:443，也能先嗅探 TLS ClientHello 的真实 SNI）。
     client
         .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -345,6 +350,131 @@ async fn handle_socks5_connection(
         )
         .await
     }
+}
+
+// =============================================================================
+// SOCKS5 UDP ASSOCIATE (CMD=0x03) 中继（支持第三方 VPN 客户端 DNS 转发，自动屏蔽 QUIC 443）
+// =============================================================================
+
+async fn handle_socks5_udp_associate(mut control_tcp: TcpStream) -> Result<(), String> {
+    let local_ip = control_tcp
+        .local_addr()
+        .map(|a| a.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let client_udp = UdpSocket::bind(SocketAddr::new(local_ip, 0))
+        .await
+        .map_err(|e| format!("绑定 SOCKS5 UDP 中继端口失败: {e}"))?;
+    let relay_addr = client_udp
+        .local_addr()
+        .map_err(|e| format!("读取 UDP 中继地址失败: {e}"))?;
+
+    let mut reply = vec![0x05, 0x00, 0x00];
+    match relay_addr.ip() {
+        IpAddr::V4(v4) => {
+            reply.push(0x01);
+            reply.extend_from_slice(&v4.octets());
+        }
+        IpAddr::V6(v6) => {
+            reply.push(0x04);
+            reply.extend_from_slice(&v6.octets());
+        }
+    }
+    reply.extend_from_slice(&relay_addr.port().to_be_bytes());
+    control_tcp
+        .write_all(&reply)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let upstream_udp = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|e| format!("绑定上游 UDP 套接字失败: {e}"))?;
+
+    let mut client_peer: Option<SocketAddr> = None;
+    let mut c_buf = [0u8; 4096];
+    let mut u_buf = [0u8; 4096];
+    let mut tcp_probe = [0u8; 64];
+
+    loop {
+        tokio::select! {
+            // 控制连接关闭时释放 UDP 中继（RFC 1928）
+            res = control_tcp.read(&mut tcp_probe) => {
+                match res {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            // 来自手机 VPN 客户端的 SOCKS5 UDP 封装报文
+            res = client_udp.recv_from(&mut c_buf) => {
+                let Ok((n, src)) = res else { break; };
+                client_peer = Some(src);
+                if let Some((dst_host, dst_port, payload)) = parse_socks5_udp_packet(&c_buf[..n]) {
+                    // 阻断 UDP 443（QUIC/HTTP3），促使客户端自动平滑降级到 TCP HTTPS 以便完整抓包
+                    if dst_port == 443 {
+                        continue;
+                    }
+                    let target = format_socket_target(&dst_host, dst_port);
+                    let _ = upstream_udp.send_to(payload, &target).await;
+                }
+            }
+            // 来自上游（如 DNS 服务器）的响应包，重新封装 SOCKS5 UDP 头回传手机
+            res = upstream_udp.recv_from(&mut u_buf) => {
+                let Ok((n, from_addr)) = res else { break; };
+                if let Some(peer) = client_peer {
+                    let pkt = build_socks5_udp_packet(from_addr, &u_buf[..n]);
+                    let _ = client_udp.send_to(&pkt, peer).await;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_socks5_udp_packet(pkt: &[u8]) -> Option<(String, u16, &[u8])> {
+    if pkt.len() < 10 || pkt[2] != 0x00 {
+        return None;
+    }
+    match pkt[3] {
+        0x01 if pkt.len() >= 10 => {
+            let ip = Ipv4Addr::new(pkt[4], pkt[5], pkt[6], pkt[7]).to_string();
+            let port = u16::from_be_bytes([pkt[8], pkt[9]]);
+            Some((ip, port, &pkt[10..]))
+        }
+        0x03 if pkt.len() >= 7 => {
+            let len = pkt[4] as usize;
+            if pkt.len() < 5 + len + 2 {
+                return None;
+            }
+            let domain = std::str::from_utf8(&pkt[5..5 + len]).ok()?.to_owned();
+            let port = u16::from_be_bytes([pkt[5 + len], pkt[6 + len]]);
+            Some((domain, port, &pkt[7 + len..]))
+        }
+        0x04 if pkt.len() >= 22 => {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&pkt[4..20]);
+            let ip = Ipv6Addr::from(octets).to_string();
+            let port = u16::from_be_bytes([pkt[20], pkt[21]]);
+            Some((ip, port, &pkt[22..]))
+        }
+        _ => None,
+    }
+}
+
+fn build_socks5_udp_packet(src: SocketAddr, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 24);
+    out.extend_from_slice(&[0x00, 0x00, 0x00]);
+    match src.ip() {
+        IpAddr::V4(v4) => {
+            out.push(0x01);
+            out.extend_from_slice(&v4.octets());
+        }
+        IpAddr::V6(v6) => {
+            out.push(0x04);
+            out.extend_from_slice(&v6.octets());
+        }
+    }
+    out.extend_from_slice(&src.port().to_be_bytes());
+    out.extend_from_slice(payload);
+    out
 }
 
 // =============================================================================
@@ -716,8 +846,8 @@ async fn handle_tls_or_tunnel(
         .and_then(|h| h.sni.clone())
         .unwrap_or_else(|| connect_host.to_owned());
 
-    // 若非 TLS 或当前模式/规则不解密，则走免证书透传（同时完整记录 SNI/ALPN/耗时/字节数）
-    if hello.is_none() || !ctx.should_mitm(&effective_host) {
+    // 若非 TLS、为 DoT（853 端口）或当前模式/规则不解密，则走免证书透传（同时完整记录 SNI/ALPN/耗时/字节数）
+    if hello.is_none() || port == 853 || !ctx.should_mitm(&effective_host) {
         let source = format!("{channel_prefix}-tunnel");
         return handle_opaque_tcp_tunnel(
             client,

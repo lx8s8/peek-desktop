@@ -71,6 +71,10 @@ impl Default for CaptureRuntimeRules {
                 "*.icloud.com".into(),
                 "*.googleapis.com".into(),
                 "*.gstatic.com".into(),
+                "dns.google".into(),
+                "cloudflare-dns.com".into(),
+                "doh.pub".into(),
+                "dns.alidns.com".into(),
             ],
             record_passthrough: true,
             insecure_upstream: false,
@@ -816,6 +820,48 @@ mod tests {
                 |r| r.url.contains("https://mitm.example.test") && r.url.contains("/v1/secret")
             )
         );
+
+        // 6) SOCKS5 UDP ASSOCIATE 转发验证（确保第三方 VPN 客户端 DNS UDP 正常回包）
+        let udp_echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let udp_echo_port = udp_echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            if let Ok((n, from)) = udp_echo.recv_from(&mut buf).await {
+                let _ = udp_echo.send_to(&buf[..n], from).await;
+            }
+        });
+        let mut c6 = TcpStream::connect(format!("127.0.0.1:{proxy_port}"))
+            .await
+            .unwrap();
+        c6.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut g6 = [0u8; 2];
+        c6.read_exact(&mut g6).await.unwrap();
+        assert_eq!(g6, [0x05, 0x00]);
+        c6.write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let mut r6 = [0u8; 10];
+        c6.read_exact(&mut r6).await.unwrap();
+        assert_eq!(r6[1], 0x00);
+        let relay_port = u16::from_be_bytes([r6[8], r6[9]]);
+        let client_udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut req_pkt = vec![0x00, 0x00, 0x00, 0x01, 127, 0, 0, 1];
+        req_pkt.extend_from_slice(&udp_echo_port.to_be_bytes());
+        req_pkt.extend_from_slice(b"dns-query-ok");
+        client_udp
+            .send_to(&req_pkt, format!("127.0.0.1:{relay_port}"))
+            .await
+            .unwrap();
+        let mut resp_pkt = [0u8; 256];
+        let (rn, _) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client_udp.recv_from(&mut resp_pkt),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&resp_pkt[10..rn], b"dns-query-ok");
+        drop(c6);
 
         manager.stop().await;
     }

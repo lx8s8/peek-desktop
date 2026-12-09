@@ -48,6 +48,10 @@ const EMPTY_SNAPSHOT: CaptureSnapshot = {
       "*.icloud.com",
       "*.googleapis.com",
       "*.gstatic.com",
+      "dns.google",
+      "cloudflare-dns.com",
+      "doh.pub",
+      "dns.alidns.com",
     ],
     recordPassthrough: true,
     insecureUpstream: false,
@@ -100,7 +104,7 @@ export function CapturePanel({
   const [mode, setMode] = useState<CaptureMode>("passthrough");
   const [includeHostsText, setIncludeHostsText] = useState("");
   const [excludeHostsText, setExcludeHostsText] = useState(
-    "*.apple.com\n*.icloud.com\n*.googleapis.com\n*.gstatic.com",
+    "*.apple.com\n*.icloud.com\n*.googleapis.com\n*.gstatic.com\ndns.google\ncloudflare-dns.com\ndoh.pub\ndns.alidns.com",
   );
   const [recordPassthrough, setRecordPassthrough] = useState(true);
   const [insecureUpstream, setInsecureUpstream] = useState(false);

@@ -81,12 +81,13 @@ class PeekVpnService : VpnService() {
         lastError = ""
         try {
             val builder = Builder()
-                .setSession("Peek Desktop Capture")
+                .setSession("Peek Capture")
                 .setMtu(8500)
                 .addAddress("198.18.0.1", 30)
                 .addRoute("0.0.0.0", 0)
-                .addDnsServer("8.8.8.8")
-                .addDnsServer("1.1.1.1")
+                // 使用 hev-socks5-tunnel 内置 mapdns（本地虚拟 DNS），彻底解决 USB 隧道无法转发 UDP
+                // 以及受限网络无法访问 8.8.8.8 导致的断网问题，并让桌面端直接拿到真实域名。
+                .addDnsServer("198.18.0.2")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
@@ -107,7 +108,7 @@ class PeekVpnService : VpnService() {
             }
 
             val pfd = builder.establish()
-                ?: throw IllegalStateException("系统未能建立 VPN TUN 接口，请重新授权 VPN 权限")
+                ?: throw IllegalStateException("未能建立 VPN 接口，请重新授权 VPN 权限")
             tunInterface = pfd
 
             if (TProxyBridge.nativeLoaded) {
@@ -116,22 +117,29 @@ class PeekVpnService : VpnService() {
                     """
                     tunnel:
                       mtu: 8500
+                      ipv4: 198.18.0.1
                     socks5:
                       port: $port
                       address: '$host'
                       udp: 'udp'
+                    mapdns:
+                      address: 198.18.0.2
+                      port: 53
+                      network: 100.64.0.0
+                      netmask: 255.192.0.0
+                      cache-size: 10000
                     misc:
-                      task-stack-size: 81920
+                      task-stack-size: 86016
                       log-level: warn
                     """.trimIndent()
                 )
                 val ok = TProxyBridge.TProxyStartService(configFile.absolutePath, pfd.fd)
                 if (!ok) {
-                    throw IllegalStateException("启动 hev-socks5-tunnel 原生转发引擎失败")
+                    throw IllegalStateException("启动转发引擎失败")
                 }
-                activeEngine = "TUN → SOCKS5 (hev-socks5-tunnel)"
+                activeEngine = "SOCKS5 (mapdns)"
             } else {
-                activeEngine = "VPN HTTP Proxy"
+                activeEngine = "HTTP Proxy"
             }
 
             activeEndpoint = "$host:$port"
